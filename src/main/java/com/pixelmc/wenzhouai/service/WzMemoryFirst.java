@@ -3,6 +3,7 @@ package com.pixelmc.wenzhouai.service;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+
 import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.Set;
@@ -20,7 +21,9 @@ final class WzMemoryFirst {
         if (!term.isBlank() && term.length() <= 240 && terms.size() < 6) terms.add(term);
     }
 
-    void explicitSearch() { checked = true; }
+    void explicitSearch() {
+        checked = true;
+    }
 
     JsonObject search(WenzhouChat.DescribedLookup lookup, WzDiagnostics trace) throws Exception {
         if (checked || terms.isEmpty()) return null;
@@ -40,10 +43,20 @@ final class WzMemoryFirst {
         }
     }
 
-    JsonObject before(String tool, JsonObject function, String question, WenzhouChat.DescribedLookup lookup,
-                      WzDiagnostics trace) throws Exception {
-        if (checked || tool.endsWith("_memory") || tool.equals("find_item") || tool.equals("calculate")) return null;
+    JsonObject before(
+            String tool,
+            JsonObject function,
+            String question,
+            WenzhouChat.DescribedLookup lookup,
+            WzDiagnostics trace)
+            throws Exception {
+        if (checked
+                || tool.endsWith("_memory")
+                || tool.equals("find_item")
+                || tool.equals("calculate")) return null;
         var args = JsonParser.parseString(WzData.string(function, "arguments")).getAsJsonObject();
+        if (tool.equals("query_game") && "knowledge_graph".equals(WzData.string(args, "kind")))
+            return null;
         add(WzData.string(args, "id"));
         if (terms.isEmpty()) add(question.replaceAll("[？?。！!]$", "").strip());
         if (terms.isEmpty()) add(WzData.string(args, "purpose"));

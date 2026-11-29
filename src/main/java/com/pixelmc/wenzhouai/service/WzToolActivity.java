@@ -55,6 +55,7 @@ record WzToolActivity(String action, String target, String icon) {
             case "machine_conversions" -> new WzToolActivity("查询机器转换", target, "conversion");
             case "find_entity" -> new WzToolActivity("查找生物", target, "spawn");
             case "find_item" -> new WzToolActivity("查找物品", target, "item");
+            case "knowledge_graph" -> new WzToolActivity("查阅博物星图", target, "knowledge-graph");
             case "item_sources" -> new WzToolActivity("汇总获取来源", target, "loot");
             case "item_overview" -> new WzToolActivity("查阅引用物品", target.replace(",", "、"), "item");
             case "tag", "search_tags" -> new WzToolActivity("查询标签", target, "tag");
@@ -87,6 +88,15 @@ record WzToolActivity(String action, String target, String icon) {
     WzToolActivity finished(String kind, JsonObject result) {
         if (kind.equals("find_item") && result.has("entity_matches"))
             return new WzToolActivity("查找生物", target, "spawn");
+        if (kind.equals("knowledge_graph")
+                && target.contains(":")
+                && result.has("nodes")
+                && result.get("nodes").isJsonArray()
+                && !result.getAsJsonArray("nodes").isEmpty()) {
+            var first = result.getAsJsonArray("nodes").get(0).getAsJsonObject();
+            String zh = string(first, "name_zh");
+            if (!zh.isBlank()) return new WzToolActivity(action, zh, icon);
+        }
         if (kind.equals("merchant_offers") && string(result, "provenance").equals("last_seen"))
             return new WzToolActivity("查看上次商人报价", target, icon);
         if (result.has("entry") || result.has("quest")) {

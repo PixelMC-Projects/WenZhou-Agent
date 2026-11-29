@@ -142,6 +142,8 @@ public final class WenzhouReadTools {
                             net.minecraft.Util.backgroundExecutor())
                     .exceptionally(ex -> message("unavailable", "本次名称索引未能完成，可用已核实的注册 ID 继续查阅。"));
         }
+        if ("live".equals(mode) && "knowledge_graph".equals(kind))
+            return WzKnowledgeGraph.query(name, page, hints);
         if ("live".equals(mode) && "locate_gameplay".equals(kind))
             return WenzhouCommands.locate(name, page, hints.equals("@interactions"));
         if ("live".equals(mode) && "read_method".equals(kind))

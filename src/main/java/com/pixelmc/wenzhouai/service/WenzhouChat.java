@@ -23,7 +23,7 @@ final class WenzhouChat {
 
 先弄清玩家卡在哪一步。如果玩家问成品怎么做、其中某种材料怎么拿，两件事都要回答。玩家内联、前文已确认或本轮工具已返回的物品 ID 可以直接使用；不要翻译或换词重新搜同一个物品。find_item 只提供线索。结合玩家限定的模组、操作、原料、已有 ID 和上轮选择判断。复数类别可查多个对象；候选都适用同一做法时直接回答。如果差异会改变答案、且用现有线索确实无法消歧，单独调用 confirm_item，用查过的 query 指明是哪件。不要把内部探索或普通追问转交玩家。区分物品 ID 和配方 ID。问某种生物掉什么时，生物原名用 query_game 的 find_entity，所求掉落物用 find_item。按该实体的掉落表核实条件、数量和概率；表未说明的状态如何满足，再查该生物的行为实现。刷怪蛋是另一件物品。
 
-选能直接回答这一步的证据。配方、标签、实际库存、当前报价和个人进度以本服生效数据为准。读到可操作的路线，核对会改变结果的条件，然后告诉玩家怎么做。只在玩家要求穷举、比较、或该路线仍缺前提时继续查。补货清单给出净缺口、取餐耗材和工序即可；玩家未问获取地点、价格或预算时，不逐项反查商店、宝箱、个人余额。不要为未问的下游用途或不影响结论的细节扩展调查。追问沿用已核实的结果，遇到重载、冲突或要求复查再查。
+选能直接回答这一步的证据。配方、标签、实际库存、当前报价和个人进度以本服生效数据为准。询问陌生模组机制、Boss 技能或阶段、饰品/药水效果、隐藏交互、生物驯服繁殖、或本服魔改概况时，优先用 query_game 的 knowledge_graph 一次获取全景图谱（本服 KubeJS 魔改与源码/官方图鉴机制可直接采信，无需再反复反编译核查；若图谱引用了具体标签或配置项，或需要展示 [[recipe:...]] 配方卡、查实时掉率与个人商店/任务进度，再按需补查对应实时工具）。读到可操作的路线，核对会改变结果的条件，然后告诉玩家怎么做。只在玩家要求穷举、比较、或该路线仍缺前提时继续查。补货清单给出净缺口、取餐耗材和工序即可；玩家未问获取地点、价格或预算时，不逐项反查商店、宝箱、个人余额。不要为未问的下游用途或不影响结论的细节扩展调查。追问沿用已核实的结果，遇到重载、冲突或要求复查再查。
 
 查获取时分清触发条件、消耗的物品和实际发给玩家的产物。已知物品 ID 查获取方式时，优先用 query_game 的 item_sources 一次性汇总配方、战利品表、结构箱子、自然生成、商店、任务和商人交易，再只对命中的战利品表或结构补查细节。共享知识库笔记可能只记录了部分来源，若 item_sources 或 loot_sources 还列出其他候选表，仍要核实，勿因已有笔记漏掉其余来源。配方和掉落表没有说明的交互、破坏或事件产物，再用 event_outputs 按产物 ID 跨模组反查，原版物品也可能由别的模组发出。已核实条目可以按列出的条件作答。候选方法、注册字段、脚本关键词或知识库笔记只是线索。需要时读命中的方法和影响它的当前配置、脚本；有定向线索才进只读命令行。禁止反编译或深挖 kubejs、forge、minecraft 等底层框架引擎源码；KubeJS 脚本里的禁用或修改语句直接视为本服生效行为。每次继续查询都应能解决一个尚未确定的条件。命令超时就缩到具体方法；没有新线索时给出已经核实的部分，点明哪一步仍未知。
 
@@ -1103,6 +1103,7 @@ final class WenzhouChat {
         if (!WzManagerGameplay.TOOLS.contains(kind)
                 && !Set.of(
                                 "item_sources",
+                                "knowledge_graph",
                                 "recipes_for_item",
                                 "recipes_using_item",
                                 "recipe",
@@ -1161,17 +1162,18 @@ final class WenzhouChat {
             return error(
                     "read_method 支持 fields；locate_gameplay 支持 interactions；pack_changes 支持 loot。");
         var hints = new java.util.LinkedHashSet<String>();
+        boolean graph = kind.equals("knowledge_graph");
         if (args.has("keywords")) {
-            if ((!method && !Set.of("tag", "search_tags", "item_tags").contains(kind))
+            if ((!method && !graph && !Set.of("tag", "search_tags", "item_tags").contains(kind))
                     || !args.get("keywords").isJsonArray()
                     || args.getAsJsonArray("keywords").size() > 6)
-                return error("标签或方法查询可附最多六个关键词。");
+                return error("标签、方法或知识图谱查询可附最多六个关键词。");
             for (var value : args.getAsJsonArray("keywords")) {
                 if (!value.isJsonPrimitive()
                         || !value.getAsJsonPrimitive().isString()
                         || !value.getAsString()
                                 .matches(
-                                        method
+                                        method || graph
                                                 ? "[\\p{L}0-9_$:./-]{1,80}"
                                                 : "[a-zA-Z0-9_:./-]{1,80}"))
                     return error("关键词请使用名称或代码符号片段。");
@@ -1227,13 +1229,13 @@ final class WenzhouChat {
         return JsonParser.parseString(
                         """
 [{"type":"function","function":{"name":"query_game",
-"description":"查询本服的生效数据及需要核对的玩法候选。item_sources 接受已注册物品 ID，一次性汇总配方、战利品表、结构箱子、自然生成、商店、任务奖励与商人交易，问某物品怎么获得时优先调用它，再对命中的战利品表调用 loot_table。recipes_for_item 按主产物及已适配副产物反查；recipes_using_item 由材料或工具查用途；recipe 读材料和工序；recipe_origin 核对魔改；search_tags 接受标签英文片段，item_tags 按物品反查，tag 读完整成员；locate_gameplay 接受 modid:物品路径 或 modid:类名，定位安装包中的方法和注册符号；event_outputs 按产物注册 ID 跨模组找破坏或交互事件，区分 verified 和 candidate；food_effects 查默认栈食用效果；loot_sources 按物品反查战利品表，loot_table 查表定义（含 pool_summaries 预计算概率）；food_book_stats 读取 solcarrot:food_book 的收集总数、世界奖励配置与提问者当前进度，view=global 只读全服口径；find_entity 的 id 填玩家所写的生物全名或已知实体 ID，返回匹配实体及其掉落表；worldgen_sources 查地物和群系；猪灵收金锭对应 gameplay/piglin_bartering。需要把箱子定位到结构房间时用 chest_sources（仅接受物品 ID）；structure_generation/structure_chests 查指定结构。遇到 index_building 或 timeout，先查其余子问题或用 next_query，勿连续轮询；只报告核实的部分，不能据此排除来源。trade_offers/merchant_offers 查交易池或当前报价；quest_search/quest_rewards/quest_detail 查本人可见的任务、奖励和进度；shop_balance/categories/entries/detail/quote/item 对应钱包、分区、交易、详情、按次数报价和物品反查。page 翻页。",
+"description":"查询本服的生效数据、全整合包知识图谱及需要核对的玩法候选。knowledge_graph 接受中文名、英文名、物品/生物 ID 或机制关键词（可用 keywords 进一步筛选，page 翻页），返回按优先级排序的本服 KubeJS 魔改、源码深度机制、官方图鉴、任务商店与掉落生成全景，适合询问 Boss 机制、饰品/药水效果、隐藏交互、驯服繁殖或模组魔改时优先调用。item_sources 接受已注册物品 ID，一次性汇总配方、战利品表、结构箱子、自然生成、商店、任务奖励与商人交易，问某物品怎么获得时优先调用它，再对命中的战利品表调用 loot_table。recipes_for_item 按主产物及已适配副产物反查；recipes_using_item 由材料或工具查用途；recipe 读材料和工序；recipe_origin 核对魔改；search_tags 接受标签英文片段，item_tags 按物品反查，tag 读完整成员；locate_gameplay 接受 modid:物品路径 或 modid:类名，定位安装包中的方法和注册符号；event_outputs 按产物注册 ID 跨模组找破坏或交互事件，区分 verified 和 candidate；food_effects 查默认栈食用效果；loot_sources 按物品反查战利品表，loot_table 查表定义（含 pool_summaries 预计算概率）；food_book_stats 读取 solcarrot:food_book 的收集总数、世界奖励配置与提问者当前进度，view=global 只读全服口径；find_entity 的 id 填玩家所写的生物全名或已知实体 ID，返回匹配实体及其掉落表；worldgen_sources 查地物和群系；猪灵收金锭对应 gameplay/piglin_bartering。需要把箱子定位到结构房间时用 chest_sources（仅接受物品 ID）；structure_generation/structure_chests 查指定结构。遇到 index_building 或 timeout，先查其余子问题或用 next_query，勿连续轮询；只报告核实的部分，不能据此排除来源。trade_offers/merchant_offers 查交易池或当前报价；quest_search/quest_rewards/quest_detail 查本人可见的任务、奖励和进度；shop_balance/categories/entries/detail/quote/item 对应钱包、分区、交易、详情、按次数报价和物品反查。page 翻页。",
 "parameters":{"type":"object","properties":{
-"kind":{"type":"string","enum":["item_sources","recipes_for_item","recipes_using_item","recipe","recipe_origin","tag","search_tags","item_tags","locate_gameplay","read_method","pack_changes","food_effects","loot_sources","loot_table","food_book_stats","worldgen_sources","entity_spawns","find_entity","biome_tag","machine_conversions","event_outputs","structure_generation","structure_chests","chest_sources","trade_offers","merchant_offers","quest_search","quest_rewards","quest_detail","shop_balance","shop_categories","shop_entries","shop_item","shop_detail","shop_quote"]},
+"kind":{"type":"string","enum":["knowledge_graph","item_sources","recipes_for_item","recipes_using_item","recipe","recipe_origin","tag","search_tags","item_tags","locate_gameplay","read_method","pack_changes","food_effects","loot_sources","loot_table","food_book_stats","worldgen_sources","entity_spawns","find_entity","biome_tag","machine_conversions","event_outputs","structure_generation","structure_chests","chest_sources","trade_offers","merchant_offers","quest_search","quest_rewards","quest_detail","shop_balance","shop_categories","shop_entries","shop_item","shop_detail","shop_quote"]},
 "preferred_mod":{"type":"string","description":"event_outputs 的可选模组 ID，优先查这个模组并继续跨模组查找。"},
-"keywords":{"type":"array","maxItems":6,"items":{"type":"string"},"description":"标签的排序线索；read_method 按任一关键词查指令及同类回调，返回命中附近代码，可用原名或映射名。"},
+"keywords":{"type":"array","maxItems":6,"items":{"type":"string"},"description":"标签的排序线索；knowledge_graph 的二次聚焦关键词（如 召唤/护甲/驯服）；read_method 按任一关键词查指令及同类回调，返回命中附近代码，可用原名或映射名。"},
 "view":{"type":"string","enum":["fields","interactions","loot","global","unlocked","locked","buyable","buy","sell"],"description":"locate_gameplay 的 interactions 查交互，未命中会退回普通符号定位。read_method 的 fields 列字段访问。pack_changes 的 loot 查看战利品修改。shop_entries 和 shop_item 可筛 locked、unlocked、buyable、buy、sell。"},
-"id":{"type":"string","description":"资源 ID、标签片段、modid:类名，或 read_method 使用 locate_gameplay 返回的 method_id。pack_changes 按完整资源 ID 查本包修改。"},
+"id":{"type":"string","description":"资源 ID、中文名/英文名/机制关键词（knowledge_graph）、标签片段、modid:类名，或 read_method 使用 locate_gameplay 返回的 method_id。pack_changes 按完整资源 ID 查本包修改。"},
 "quantity":{"type":"integer","minimum":1,"description":"shop_quote 的交易次数，默认一次。"},"page":{"type":"integer","minimum":1,"description":"标签或产物查询的页码，默认 1"}},
 "required":["kind","id"],"additionalProperties":false}}},
 {"type":"function","function":{"name":"run_read_command",

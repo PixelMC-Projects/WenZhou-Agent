@@ -87,7 +87,8 @@ final class WzConversation {
                                     "store-search",
                                     "reward",
                                     "trade",
-                                    "structure-loot")
+                                    "structure-loot",
+                                    "knowledge-graph")
                             .contains(icon)) text = registryTargetLabel(text);
                     for (int i = 0; !id.isEmpty() && i < activity.size(); i++) {
                         Activity row = activity.get(i);
@@ -776,13 +777,26 @@ final class WzConversation {
         if (id == null) return label;
         var item = net.minecraft.core.registries.BuiltInRegistries.ITEM.getOptional(id);
         var block = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getOptional(id);
+        var entity = net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getOptional(id);
         String name =
                 item.map(
                                 i ->
                                         net.minecraft.client.resources.language.I18n.get(
                                                 i.getDescriptionId()))
-                        .orElseGet(() -> block.map(b -> b.getName().getString()).orElse(""));
-        return name.isBlank() || name.startsWith("item.") || name.startsWith("block.")
+                        .orElseGet(
+                                () ->
+                                        block.map(b -> b.getName().getString())
+                                                .orElseGet(
+                                                        () ->
+                                                                entity.map(
+                                                                                e ->
+                                                                                        e.getDescription()
+                                                                                                .getString())
+                                                                        .orElse("")));
+        return name.isBlank()
+                        || name.startsWith("item.")
+                        || name.startsWith("block.")
+                        || name.startsWith("entity.")
                 ? label
                 : label.substring(0, split + 3)
                         + net.minecraft.ChatFormatting.stripFormatting(name);

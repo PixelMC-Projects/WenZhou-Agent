@@ -97,6 +97,7 @@ public final class WzService {
         current.worker.shutdownNow();
         current.controls.shutdownNow();
         current.maintenance.shutdownNow();
+        WzKnowledgeGraph.close();
     }
 
     public static long generation(UUID player) {
@@ -444,7 +445,7 @@ public final class WzService {
                                     com.mojang.logging.LogUtils.getLogger()
                                             .warn(
                                                     "Wenzhou history retention sweep failed for one"
-                                                        + " record");
+                                                            + " record");
                                 }
                             }
                         } catch (RuntimeException failed) {
@@ -994,7 +995,7 @@ public final class WzService {
                                         com.mojang.logging.LogUtils.getLogger()
                                                 .error(
                                                         "WenZhou quota receipt could not be"
-                                                            + " synchronized",
+                                                                + " synchronized",
                                                         failed);
                                     }
                                 }

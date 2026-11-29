@@ -137,6 +137,19 @@ record WzEvidenceSummary(String outcome, String detail) {
                             if (count == 0) yield new WzEvidenceSummary("未找到", "本服物品中没有匹配项");
                             yield new WzEvidenceSummary("已查阅", "找到 " + count + " 项候选物品");
                         }
+                        case "knowledge_graph" -> {
+                            long nodes = Math.max(0, number(result, "node_count"));
+                            long total = Math.max(0, number(result, "total"));
+                            long pg = Math.max(1, number(result, "page"));
+                            String detail =
+                                    "博物星图 · 匹配 "
+                                            + nodes
+                                            + " 个词条、"
+                                            + total
+                                            + " 条关联机制"
+                                            + (pg > 1 ? " · 第 " + pg + " 页" : "");
+                            yield new WzEvidenceSummary("已查阅", detail);
+                        }
                         case "recipes_using_item" ->
                                 new WzEvidenceSummary(
                                         "已核对", "材料或工具匹配 " + number(result, "total") + " 项");
@@ -232,10 +245,14 @@ record WzEvidenceSummary(String outcome, String detail) {
             case "resource_difference", "modified" ->
                     new WzEvidenceSummary("发现差异", "随包定义与本服生效数据可能不同");
             case "not_found", "not_registered", "not_active", "empty" ->
-                    new WzEvidenceSummary("未找到", "本服当前数据没有匹配项");
+                    new WzEvidenceSummary(
+                            "未找到", kind.equals("knowledge_graph") ? "博物星图中暂无该词条" : "本服当前数据没有匹配项");
             default ->
                     new WzEvidenceSummary(
-                            "暂无法核对", "mod".equals(mode) ? "随包配方来源查阅未完成" : "本次只读查阅未取得可核实的结果");
+                            "暂无法核对",
+                            kind.equals("knowledge_graph")
+                                    ? "博物星图暂不可用，已改用本服实时工具"
+                                    : "mod".equals(mode) ? "随包配方来源查阅未完成" : "本次只读查阅未取得可核实的结果");
         };
     }
 }
