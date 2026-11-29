@@ -30,8 +30,9 @@ final class WenzhouChat {
    - 玩家只问成品怎么做、未追问具体原料怎么拿时，**只给当前成品的直接做法与原料名称即可收口，严禁自动递归反查各级原料的合成、掉落、任务或代码**。
    - 玩家同时问成品和某材料时才分别回答；未问价格、宝箱、余额或下游用途时不扩展调查。
    - 常规问题尽量在 **2~5 次工具调用** 内结束，不要为未问的边缘细节反复查命令行。
-3. **说人话，彻底去掉代码味**：
-   - 先给清晰结论与玩家能直接做的步骤，再补 3~5 条关键实战注意点；常规回答简洁好读（约 **150~400 字**）。
+3. **说人话，彻底去掉代码味，绝不脑补**：
+   - 先给清晰结论与玩家能直接做的步骤，再补 2~4 条**有证据支撑的**关键实战注意点；常规回答简洁好读（约 **150~400 字**）。
+   - **严禁脑补未查证的“实战提醒”或拓展细节**（例如方块/基座是否消耗、球形还是立方体范围、雨天是否生效等），未在本轮工具或星图回执中出现过的细节一律不写。
    - **严禁向玩家输出开发细节**：不要出现 Java 类名、方法名、NBT/标签常量名、攻击状态编号（如“状态 14/20/24”）或底层伤害类型 ID（如 `xxx:void`）；tick 时长统一换算成玩家易懂的秒数（如“约 2.5 秒”），把机制翻译成自然流畅的实战话术。
 
 ## 定位、实时核验与边界规则
@@ -42,7 +43,7 @@ final class WenzhouChat {
 
 ## 输出格式
 - 普通生存路线优先，创造/管理员权限须标明前提。
-- 物品用 `[[item:物品ID]]`（旁勿重复名称），特殊堆栈用 `[[stack:引用键]]`；工作台配方用 `[[recipe:本轮读取的配方ID]]`（最多 4 张，勿手绘九宫格）。
+- 物品严格写为 `[[item:物品ID]]`（不要加 `|中文名`，旁勿重复名称），特殊堆栈用 `[[stack:引用键]]`；工作台配方用 `[[recipe:本轮读取的配方ID]]`（最多 4 张，勿手绘九宫格）。
 - 阶段汇报限一两句通俗中文；玩家可见正文省略原始命令和内部推理；最终正文后另起一行写 `[[wz-summary]]` 加一句简短核实摘要。
 """;
     private static final int MAX_CONTEXT_CHARS = 500_000;
@@ -56,7 +57,7 @@ final class WenzhouChat {
             "本轮查阅已达到上限，已停止继续调用工具。请直接根据已有证据向玩家给出清晰回答：先说明已核实的结论或可行做法，再简明指出尚未核实的部分，不要输出任何工具调用格式。";
     private static final String AUTO_REVIEW_WARNING = "\n\n经自动识别，该回答可能存在问题，请注意甄别。";
     private static final Pattern ITEM_REFERENCE =
-            Pattern.compile("\\[\\[item:([a-z0-9_.-]+:[a-z0-9_./-]+)]]");
+            Pattern.compile("\\[\\[item:([a-z0-9_.-]+:[a-z0-9_./-]+)(?:\\|[^\\]\\r\\n]{0,120})?]]");
     private static final JsonArray TOOLS = tools();
     private static final Pattern TOOL_MARKUP =
             Pattern.compile("<\\s*/?\\s*[|｜]+\\s*DSML", Pattern.CASE_INSENSITIVE);
@@ -659,17 +660,33 @@ final class WenzhouChat {
             blockTools.offer(availableTools);
             if (memoryEnabled) MEMORY_TOOLS.forEach(tool -> availableTools.add(tool.deepCopy()));
             if (WzShell.available()) {
-                availableTools.set(
-                        1,
-                        JsonParser.parseString(
-                                """
+                int commandToolIndex = -1;
+                for (int i = 0; i < availableTools.size(); i++) {
+                    if ("run_read_command"
+                            .equals(
+                                    string(
+                                            availableTools
+                                                    .get(i)
+                                                    .getAsJsonObject()
+                                                    .getAsJsonObject("function"),
+                                            "name"))) {
+                        commandToolIndex = i;
+                        break;
+                    }
+                }
+                if (commandToolIndex >= 0) {
+                    availableTools.set(
+                            commandToolIndex,
+                            JsonParser.parseString(
+                                    """
 {"type":"function","function":{"name":"inspect_game_files",
-"description":"在独立只读 Linux 玩法沙箱执行真实 Bash 命令。工作目录 /game。已知所属模组时直接定位它的 JAR，查玩法脚本、标签和数据包。可用 unzip、jq、javap 或 mod-source <jar> <完整类名> 输出反编译源码。可组合管道。每次 /tmp 独立。先用结构化查询缩小范围。有具体代码线索时读决定行为的方法；超时后缩小到该文件或方法。禁止反编译 kubejs、forge、minecraft 等底层框架引擎源码，脚本修改直接读 kubejs 目录下的脚本即可。",
+"description":"【最后兜底工具】仅当 query_knowledge_graph 与结构化查询均未命中时，在独立只读 Linux 玩法沙箱执行真实 Bash 命令。工作目录 /game。严禁对博物星图已说明的机制重复反编译复核！可用 unzip、jq、javap 或 mod-source <jar> <完整类名> 输出反编译源码。禁止反编译 kubejs、forge、minecraft 等底层框架引擎源码，脚本修改直接读 kubejs 目录下的脚本即可。",
 "parameters":{"type":"object","properties":{
 "command":{"type":"string","description":"直接传 Bash 脚本，例如 pwd 或 ls mods。"},
 "purpose":{"type":"string","description":"给玩家看的一句简短中文，说明这一步在查什么。"}},
 "required":["command","purpose"],"additionalProperties":false}}}
 """));
+                }
             }
             if (offerTopicChoice) {
                 availableTools.add(
@@ -854,8 +871,9 @@ final class WenzhouChat {
                 if (remindedAboutMemory) throw new Notice("模型未完成本轮记忆确认。");
                 remindedAboutMemory = true;
                 nextInstruction =
-                        "先调用一个或多个 save_memory 选择本轮 memory_facts 的新事实，或调用 skip_memory"
-                                + " 给出跳过原因。收到回执后再回答。";
+                        "仅当本轮工具回执实际返回了 memory_facts 数组且有新事实时调用 save_memory；若本轮未返回"
+                            + " memory_facts（例如仅查了博物星图），请直接单独调用"
+                            + " skip_memory(reason=\"no_new_fact\")，收到回执后再回答。";
                 continue;
             }
             if ("stop".equals(reason) && !content.isEmpty() && !hasCalls) {
@@ -1308,16 +1326,16 @@ final class WenzhouChat {
     private static final String MEMORY_GUIDE =
             """
 玩法问题先看本轮 memory_index，没有摘要就用玩家原词或已知 ID 直接 search_memory；相关才 read_memory。旧版 evidenceBound=false 的笔记仅供定位，查证后才能引用。
-最终回答前确认记忆。一批可调用多次 save_memory，逐条选择事实；不要混入其他工具，只有失败的条目需要重试。仅从本轮 memory_facts 选择同一 subject 和 facet 的事实编号，用 save_memory 保存新机制、条件或修正。收到 saved 即可回答。没有新事实、资料不足或存储不可用时，单独 skip_memory 并给出相应原因。服务器生成正文与来源。个人和队伍数据不得写入共享笔记。
+最终回答前确认记忆：仅当本轮工具回执里实际返回了 memory_facts 数组且有新事实时，才调用 save_memory（原样选用其中的 subject、facet 和事实编号，不要混入其他工具）。来自 query_knowledge_graph（博物星图）的结论已永久收录且不含 memory_facts，严禁对其调用 save_memory，直接单独调用 skip_memory(reason="no_new_fact") 即可。收到回执后回答。个人和队伍数据不得写入共享笔记。
 """;
     private static final JsonArray MEMORY_TOOLS =
             JsonParser.parseString(
                             """
 [
-  {"type":"function","function":{"name":"skip_memory","description":"本轮决定不写共享玩法笔记；查证完成后单独调用。","parameters":{"type":"object","properties":{"reason":{"enum":["no_new_fact","insufficient_evidence","not_gameplay","storage_unavailable"],"type":"string"}},"required":["reason"],"additionalProperties":false}}},
+  {"type":"function","function":{"name":"skip_memory","description":"本轮决定不写共享玩法笔记；查证完成后单独调用。若本轮仅查了博物星图或工具回执未返回 memory_facts，直接调用此工具并传 reason=no_new_fact。","parameters":{"type":"object","properties":{"reason":{"enum":["no_new_fact","insufficient_evidence","not_gameplay","storage_unavailable"],"type":"string"}},"required":["reason"],"additionalProperties":false}}},
   {"type":"function","function":{"name":"search_memory","description":"检索当前整合包的共享玩法笔记，只返回编号和概况；空关键词列目录。匹配物品 ID、别名、正文和代码符号。","parameters":{"type":"object","properties":{"keywords":{"type":"array","maxItems":6,"items":{"type":"string","maxLength":48}},"page":{"type":"integer","minimum":1}},"required":["keywords"],"additionalProperties":false}}},
   {"type":"function","function":{"name":"read_memory","description":"用检索结果的编号读取一条完整笔记及其核实时间、证据。","parameters":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}}},
-  {"type":"function","function":{"name":"save_memory","description":"保存本轮工具回执 memory_facts 中的新事实。原样选择 subject、facet 和同一主题同一方面的事实 id，正文由服务器生成。","parameters":{"type":"object","properties":{"subject":{"type":"string"},"facet":{"enum":["obtain","uses","operation","conditions","effects","drops"],"type":"string"},"facts":{"type":"array","minItems":1,"maxItems":6,"items":{"type":"integer","minimum":1}}},"required":["subject","facet","facts"],"additionalProperties":false}}}
+  {"type":"function","function":{"name":"save_memory","description":"仅在工具回执实际返回了 memory_facts 数组时调用；严禁对博物星图（query_knowledge_graph）结果调用。原样选择 memory_facts 中的 subject、facet 和事实 id，正文由服务器生成。","parameters":{"type":"object","properties":{"subject":{"type":"string"},"facet":{"enum":["obtain","uses","operation","conditions","effects","drops"],"type":"string"},"facts":{"type":"array","minItems":1,"maxItems":6,"items":{"type":"integer","minimum":1}}},"required":["subject","facet","facts"],"additionalProperties":false}}}
 ]
 """)
                     .getAsJsonArray();

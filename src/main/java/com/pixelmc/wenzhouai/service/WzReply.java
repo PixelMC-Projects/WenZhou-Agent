@@ -20,7 +20,10 @@ import java.util.regex.Pattern;
 final class WzReply {
     private static final String RESOURCE_ID = "[a-z0-9_.-]+:[a-z0-9_./-]+";
     private static final Pattern REFERENCE =
-            Pattern.compile("\\[\\[(recipe|item|stack):(" + RESOURCE_ID + "|[a-z0-9-]{36})]]");
+            Pattern.compile(
+                    "\\[\\[(recipe|item|stack):("
+                            + RESOURCE_ID
+                            + "|[a-z0-9-]{36})(?:\\|[^\\]\\r\\n]{0,120})?]]");
     private static final Pattern VALID_RESOURCE = Pattern.compile(RESOURCE_ID);
     private static final Pattern CLAUSES = Pattern.compile("[，,。！？!?；;\n]|以及|另外|同时|顺便");
     private static final Pattern CRAFT = Pattern.compile("合成|配方|制作|打造|(?:怎么|如何|怎样)(?:做|摆)|工作台");

@@ -3,6 +3,7 @@ package com.pixelmc.wenzhouai.client;
 
 import com.pixelmc.hub.client.render.HubDraw;
 import com.pixelmc.wenzhouai.network.WzBlockReference;
+
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.resources.ResourceLocation;
@@ -19,12 +20,19 @@ import java.util.regex.Pattern;
 /** Item and block references each occupy one logical caret step. */
 final class WzInlineItems {
     private static final int FIRST = 0xf0000;
-    private static final Pattern REFERENCE = Pattern.compile("\\[\\[item:([a-z0-9_.-]+:[a-z0-9_./-]+)\\]\\]");
+    private static final Pattern REFERENCE =
+            Pattern.compile(
+                    "\\[\\[item:([a-z0-9_.-]+:[a-z0-9_./-]+)(?:\\|[^\\]\\r\\n]{0,120})?\\]\\]");
+
     private record Reference(ResourceLocation id, WzBlockReference block) {}
+
     private final Map<Reference, String> codes = new HashMap<>();
     private final List<Reference> items = new ArrayList<>();
     private final Map<ResourceLocation, ItemStack> stacks = new HashMap<>();
-    private record Icon(ItemStack stack, float x, float y, float size, float right, float top, float bottom) {}
+
+    private record Icon(
+            ItemStack stack, float x, float y, float size, float right, float top, float bottom) {}
+
     private final List<Icon> icons = new ArrayList<>();
 
     String token(ResourceLocation id) {
@@ -36,24 +44,37 @@ final class WzInlineItems {
     }
 
     private String token(Reference ref) {
-        return codes.computeIfAbsent(ref, key -> {
-            int n = FIRST + items.size();
-            if (n > 0xffffd) return marker(ref);
-            items.add(key);
-            return Character.toString(n);
-        });
+        return codes.computeIfAbsent(
+                ref,
+                key -> {
+                    int n = FIRST + items.size();
+                    if (n > 0xffffd) return marker(ref);
+                    items.add(key);
+                    return Character.toString(n);
+                });
     }
 
     String decode(String wire) {
-        if (wire.contains("[[item:")) wire = REFERENCE.matcher(wire).replaceAll(m -> {
-            ResourceLocation id = ResourceLocation.tryParse(m.group(1));
-            return Matcher.quoteReplacement(id != null && ForgeRegistries.ITEMS.containsKey(id) ? token(id) : m.group());
-        });
+        if (wire.contains("[[item:"))
+            wire =
+                    REFERENCE
+                            .matcher(wire)
+                            .replaceAll(
+                                    m -> {
+                                        ResourceLocation id = ResourceLocation.tryParse(m.group(1));
+                                        return Matcher.quoteReplacement(
+                                                id != null && ForgeRegistries.ITEMS.containsKey(id)
+                                                        ? token(id)
+                                                        : m.group());
+                                    });
         if (!wire.contains("[[block:")) return wire;
-        return WzBlockReference.MARKER.matcher(wire).replaceAll(m -> {
-            WzBlockReference ref = WzBlockReference.parse(m);
-            return Matcher.quoteReplacement(ref == null ? m.group() : token(ref));
-        });
+        return WzBlockReference.MARKER
+                .matcher(wire)
+                .replaceAll(
+                        m -> {
+                            WzBlockReference ref = WzBlockReference.parse(m);
+                            return Matcher.quoteReplacement(ref == null ? m.group() : token(ref));
+                        });
     }
 
     private Reference item(int cp) {
@@ -75,41 +96,71 @@ final class WzInlineItems {
 
     private String encode(String text, boolean clipboard) {
         StringBuilder out = new StringBuilder();
-        text.codePoints().forEach(cp -> {
-            Reference ref = item(cp);
-            if (ref == null) out.appendCodePoint(cp);
-            else out.append(clipboard && ref.block != null ? name(ref, ItemStack.EMPTY) : marker(ref));
-        });
+        text.codePoints()
+                .forEach(
+                        cp -> {
+                            Reference ref = item(cp);
+                            if (ref == null) out.appendCodePoint(cp);
+                            else
+                                out.append(
+                                        clipboard && ref.block != null
+                                                ? name(ref, ItemStack.EMPTY)
+                                                : marker(ref));
+                        });
         return out.toString();
     }
 
     private ItemStack stack(Reference ref) {
         if (ref.block == null)
-            return stacks.computeIfAbsent(ref.id, key -> new ItemStack(ForgeRegistries.ITEMS.getValue(key)));
+            return stacks.computeIfAbsent(
+                    ref.id, key -> new ItemStack(ForgeRegistries.ITEMS.getValue(key)));
         var block = ForgeRegistries.BLOCKS.getValue(ref.id);
         if (block == null) return ItemStack.EMPTY;
         var item = block.asItem();
-        return stacks.computeIfAbsent(ForgeRegistries.ITEMS.getKey(item), key -> new ItemStack(item));
+        return stacks.computeIfAbsent(
+                ForgeRegistries.ITEMS.getKey(item), key -> new ItemStack(item));
     }
 
     private static String name(Reference ref, ItemStack stack) {
-        if (ref.block == null) return net.minecraft.ChatFormatting.stripFormatting(stack.getHoverName().getString());
-        var block = ForgeRegistries.BLOCKS.containsKey(ref.id) ? ForgeRegistries.BLOCKS.getValue(ref.id) : null;
+        if (ref.block == null)
+            return net.minecraft.ChatFormatting.stripFormatting(stack.getHoverName().getString());
+        var block =
+                ForgeRegistries.BLOCKS.containsKey(ref.id)
+                        ? ForgeRegistries.BLOCKS.getValue(ref.id)
+                        : null;
         String label = block == null ? ref.id.toString() : block.getName().getString();
         return label + " (" + ref.block.coordinates() + ")";
     }
 
-    void beginFrame() { icons.clear(); }
-    void clear() { codes.clear(); items.clear(); stacks.clear(); icons.clear(); }
-    void icon(ItemStack stack, float x, float y, float size, float right, float top, float bottom) {
-        if (y < bottom && y + size > top) icons.add(new Icon(stack, x, y, size, right, top, bottom));
+    void beginFrame() {
+        icons.clear();
     }
 
-    float line(HubDraw draw, String text, float size, float x, float baseline, int ink, boolean paint,
-               float top, float bottom) {
+    void clear() {
+        codes.clear();
+        items.clear();
+        stacks.clear();
+        icons.clear();
+    }
+
+    void icon(ItemStack stack, float x, float y, float size, float right, float top, float bottom) {
+        if (y < bottom && y + size > top)
+            icons.add(new Icon(stack, x, y, size, right, top, bottom));
+    }
+
+    float line(
+            HubDraw draw,
+            String text,
+            float size,
+            float x,
+            float baseline,
+            int ink,
+            boolean paint,
+            float top,
+            float bottom) {
         float start = x;
         int from = 0;
-        for (int i = 0; !items.isEmpty() && i < text.length();) {
+        for (int i = 0; !items.isEmpty() && i < text.length(); ) {
             int cp = text.codePointAt(i);
             int end = i + Character.charCount(cp);
             Reference ref = item(cp);
@@ -140,10 +191,10 @@ final class WzInlineItems {
     void paint(GuiGraphics g, float ox, float oy, float sx, float sy, int mx, int my) {
         Icon hover = null;
         for (Icon icon : icons) {
-            int left = (int)Math.floor(ox + icon.x * sx);
-            int right = (int)Math.ceil(ox + icon.right * sx);
-            int top = (int)Math.floor(oy + Math.max(icon.y, icon.top) * sy);
-            int bottom = (int)Math.ceil(oy + Math.min(icon.y + icon.size, icon.bottom) * sy);
+            int left = (int) Math.floor(ox + icon.x * sx);
+            int right = (int) Math.ceil(ox + icon.right * sx);
+            int top = (int) Math.floor(oy + Math.max(icon.y, icon.top) * sy);
+            int bottom = (int) Math.ceil(oy + Math.min(icon.y + icon.size, icon.bottom) * sy);
             g.enableScissor(left, top, right, bottom);
             g.pose().pushPose();
             try {
@@ -159,9 +210,14 @@ final class WzInlineItems {
         }
         if (hover != null) {
             ItemStack shown = hover.stack;
-            var bounds = new WzItemTooltip.Bounds((int)(ox + hover.x*sx), (int)(oy + hover.y*sy),
-                    (int)(ox + hover.right*sx), (int)(oy + (hover.y + hover.size)*sy));
-            WzItemTooltip.draw(g, bounds, () -> g.renderTooltip(Minecraft.getInstance().font, shown, mx, my));
+            var bounds =
+                    new WzItemTooltip.Bounds(
+                            (int) (ox + hover.x * sx),
+                            (int) (oy + hover.y * sy),
+                            (int) (ox + hover.right * sx),
+                            (int) (oy + (hover.y + hover.size) * sy));
+            WzItemTooltip.draw(
+                    g, bounds, () -> g.renderTooltip(Minecraft.getInstance().font, shown, mx, my));
         }
     }
 }
