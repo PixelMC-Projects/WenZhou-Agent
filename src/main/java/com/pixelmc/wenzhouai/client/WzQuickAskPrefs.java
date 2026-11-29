@@ -31,18 +31,18 @@ final class WzQuickAskPrefs {
         }
 
         static Mode parse(String value) {
-            if (value == null) return OFF;
+            if (value == null) return JEI;
             String normalized = value.trim().toLowerCase(Locale.ROOT);
             for (Mode mode : values()) {
                 if (mode.wire.equals(normalized)) return mode;
             }
-            return OFF;
+            return JEI;
         }
     }
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static volatile boolean loaded;
-    private static volatile Mode mode = Mode.OFF;
+    private static volatile Mode mode = Mode.JEI;
 
     private WzQuickAskPrefs() {}
 
@@ -76,7 +76,7 @@ final class WzQuickAskPrefs {
                     }
                 }
             } catch (Exception ignored) {
-                mode = Mode.OFF;
+                mode = Mode.JEI;
             }
         }
     }
