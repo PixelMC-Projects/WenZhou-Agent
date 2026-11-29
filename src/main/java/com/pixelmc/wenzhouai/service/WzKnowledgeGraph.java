@@ -43,6 +43,7 @@ import java.util.stream.Stream;
  */
 public final class WzKnowledgeGraph {
     private static final int PAGE_SIZE = 12;
+    private static final int PREVIEW_SIZE = 5;
     private static final int MAX_PAGE = 20;
     private static final int MAX_NODES = 8;
     private static final int MAX_RAW_EDGES = 400;
@@ -57,6 +58,33 @@ public final class WzKnowledgeGraph {
     private static long loadedDriverMtime = -1L;
 
     private WzKnowledgeGraph() {}
+
+    /**
+     * Fast, bounded Top-5 knowledge graph preview attached to unique {@code find_item} / {@code
+     * find_entity} hits so models immediately see server KubeJS overrides and core mechanics
+     * without extra tool rounds. Returns {@code null} if the external DB is absent or empty.
+     */
+    static JsonObject preview(String targetId) {
+        String term = sanitize(targetId);
+        if (term.isEmpty() || term.length() > 240) return null;
+        try {
+            JsonObject full = runQuery(term, 1, List.of(), PREVIEW_SIZE);
+            if (!"live".equals(WzData.string(full, "status"))) return null;
+            JsonArray edges = full.getAsJsonArray("edges");
+            if (edges == null || edges.isEmpty()) return null;
+            JsonObject compact = new JsonObject();
+            compact.addProperty("total_edges", WzData.number(full, "total"));
+            compact.addProperty("more", WzData.flag(full, "more"));
+            compact.addProperty(
+                    "note",
+                    "博物星图已直接附带该词条最核心的本服魔改与源码/图鉴机制，够答可直接采用，勿再反编译复核；如需更多条目可调"
+                            + " query_knowledge_graph。");
+            compact.add("edges", edges);
+            return compact;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
 
     static CompletableFuture<JsonObject> query(String rawQuery, int page, String hints) {
         String term = sanitize(rawQuery);
@@ -227,6 +255,10 @@ public final class WzKnowledgeGraph {
     }
 
     private static JsonObject runQuery(String term, int page, List<String> filters) {
+        return runQuery(term, page, filters, PAGE_SIZE);
+    }
+
+    private static JsonObject runQuery(String term, int page, List<String> filters, int pageSize) {
         Path kbDir = kbDirectory();
         Path dbPath = kbDir.resolve("knowledge.db");
         if (!Files.isRegularFile(dbPath)) {
@@ -253,7 +285,7 @@ public final class WzKnowledgeGraph {
                     if (seenEdgeIds.add(edge.edgeId)) collected.add(edge);
                 }
             }
-            if (matchedNodes.size() < 2 || collected.size() < PAGE_SIZE) {
+            if (matchedNodes.size() < 2 || collected.size() < pageSize) {
                 for (EdgeRow edge : findTextEdges(conn, term)) {
                     if (seenEdgeIds.add(edge.edgeId)) collected.add(edge);
                 }
@@ -278,11 +310,11 @@ public final class WzKnowledgeGraph {
             }
 
             int total = active.size();
-            int start = (page - 1) * PAGE_SIZE;
+            int start = (page - 1) * pageSize;
             if (page > 1 && start >= total) {
                 return message("invalid_page", "页码超出当前知识图谱结果范围。");
             }
-            int end = Math.min(total, start + PAGE_SIZE);
+            int end = Math.min(total, start + pageSize);
             List<EdgeRow> slice = start < end ? active.subList(start, end) : List.of();
 
             Map<String, String> nameCache = loadChineseNames(conn, matchedNodes, slice);
@@ -370,8 +402,41 @@ public final class WzKnowledgeGraph {
             }
         }
 
-        // 2. Trigram FTS5 for 3+ character queries
-        String ftsTerm = quoteFts(term);
+        // 2. Multi-token AND match when query has whitespace (e.g. "bountifulfares candle" or "丰饶盛宴
+        // 蜡烛")
+        List<String> tokens = splitSearchTokens(term);
+        if (found.size() < MAX_NODES && tokens.size() >= 2) {
+            StringBuilder where = new StringBuilder();
+            for (int i = 0; i < tokens.size(); i++) {
+                if (i > 0) where.append(" AND ");
+                where.append(
+                        "(n.name_zh LIKE ? ESCAPE '\\' OR n.name_en LIKE ? ESCAPE '\\' OR"
+                                + " n.node_id LIKE ? ESCAPE '\\' OR n.mod_id LIKE ? ESCAPE '\\' OR"
+                                + " COALESCE(m.mod_name,'') LIKE ? ESCAPE '\\')");
+            }
+            String multiSql =
+                    "SELECT n.node_id, n.node_type, COALESCE(n.mod_id,''), COALESCE(n.name_zh,''),"
+                            + " COALESCE(n.name_en,'') FROM nodes n LEFT JOIN mods m ON m.mod_id ="
+                            + " n.mod_id WHERE "
+                            + where
+                            + " ORDER BY CASE n.node_type WHEN 'entity' THEN 0 WHEN 'item' THEN 1"
+                            + " WHEN 'mechanic' THEN 2 ELSE 3 END, LENGTH(COALESCE(n.name_zh,"
+                            + " n.node_id)) ASC LIMIT ?";
+            try (PreparedStatement ps = prepare(conn, multiSql)) {
+                int p = 1;
+                for (String tk : tokens) {
+                    String pat = "%" + escapeLike(tk) + "%";
+                    for (int k = 0; k < 5; k++) ps.setString(p++, pat);
+                }
+                ps.setInt(p, MAX_NODES * 2);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next() && found.size() < MAX_NODES) addNode(found, rs);
+                }
+            }
+        }
+
+        // 3. Trigram FTS5 for 3+ character queries
+        String ftsTerm = quoteFtsQuery(term);
         if (found.size() < MAX_NODES
                 && ftsTerm != null
                 && term.codePointCount(0, term.length()) >= 3) {
@@ -379,9 +444,9 @@ public final class WzKnowledgeGraph {
                     "SELECT n.node_id, n.node_type, COALESCE(n.mod_id,''), COALESCE(n.name_zh,''),"
                         + " COALESCE(n.name_en,'') FROM nodes_fts f JOIN nodes n ON n.node_id ="
                         + " f.node_id WHERE nodes_fts MATCH ? ORDER BY CASE WHEN n.name_zh = ? THEN"
-                        + " 0 WHEN n.node_id LIKE ? THEN 1 ELSE 2 END,          CASE n.node_type"
-                        + " WHEN 'entity' THEN 0 WHEN 'item' THEN 1 WHEN 'mechanic' THEN 2 ELSE 3"
-                        + " END,          LENGTH(COALESCE(n.name_zh, n.node_id)) ASC LIMIT ?";
+                        + " 0 WHEN n.node_id LIKE ? THEN 1 ELSE 2 END, CASE n.node_type WHEN"
+                        + " 'entity' THEN 0 WHEN 'item' THEN 1 WHEN 'mechanic' THEN 2 ELSE 3 END,"
+                        + " LENGTH(COALESCE(n.name_zh, n.node_id)) ASC LIMIT ?";
             try (PreparedStatement ps = prepare(conn, ftsSql)) {
                 ps.setString(1, ftsTerm);
                 ps.setString(2, term);
@@ -395,8 +460,8 @@ public final class WzKnowledgeGraph {
             }
         }
 
-        // 3. LIKE fallback (essential for 1-2 char Chinese terms like "女仆", "森蚺", "焰魔")
-        if (found.size() < MAX_NODES) {
+        // 4. LIKE fallback (essential for 1-2 char Chinese terms like "女仆", "森蚺", "焰魔")
+        if (found.size() < MAX_NODES && tokens.size() <= 1) {
             String pat = "%" + escapeLike(term) + "%";
             String likeSql =
                     "SELECT node_id, node_type, COALESCE(mod_id,''), COALESCE(name_zh,''),"
@@ -451,7 +516,7 @@ public final class WzKnowledgeGraph {
 
     private static List<EdgeRow> findTextEdges(Connection conn, String term) throws SQLException {
         List<EdgeRow> rows = new ArrayList<>();
-        String ftsTerm = quoteFts(term);
+        String ftsTerm = quoteFtsQuery(term);
         if (ftsTerm != null && term.codePointCount(0, term.length()) >= 3) {
             String sql =
                     "SELECT e.edge_id, e.src_id, e.dst_id, e.rel_type, e.summary,"
@@ -466,21 +531,36 @@ public final class WzKnowledgeGraph {
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) rows.add(readEdge(rs));
                 }
-                return rows;
+                if (!rows.isEmpty()) return rows;
             } catch (SQLException ignored) {
                 // Fall back to LIKE below.
             }
         }
-        String pat = "%" + escapeLike(term) + "%";
+        List<String> tokens = splitSearchTokens(term);
+        if (tokens.isEmpty()) return rows;
+        StringBuilder where = new StringBuilder();
+        for (int i = 0; i < tokens.size(); i++) {
+            if (i > 0) where.append(" AND ");
+            where.append(
+                    "(summary LIKE ? ESCAPE '\\' OR src_id LIKE ? ESCAPE '\\' OR dst_id LIKE ?"
+                            + " ESCAPE '\\')");
+        }
         String likeSql =
                 "SELECT edge_id, src_id, dst_id, rel_type, summary, COALESCE(detail_json,''),"
-                    + " confidence, COALESCE(source_ref,'') FROM edges WHERE summary LIKE ? ESCAPE"
-                    + " '\\' ORDER BY "
+                        + " confidence, COALESCE(source_ref,'') FROM edges WHERE "
+                        + where
+                        + " ORDER BY "
                         + priorityOrderSql("source_ref", "confidence", "rel_type")
                         + ", edge_id ASC "
                         + "LIMIT 80";
         try (PreparedStatement ps = prepare(conn, likeSql)) {
-            ps.setString(1, pat);
+            int p = 1;
+            for (String tk : tokens) {
+                String pat = "%" + escapeLike(tk) + "%";
+                ps.setString(p++, pat);
+                ps.setString(p++, pat);
+                ps.setString(p++, pat);
+            }
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) rows.add(readEdge(rs));
             }
@@ -634,10 +714,25 @@ public final class WzKnowledgeGraph {
         return out;
     }
 
-    private static String quoteFts(String term) {
-        String clean = term.replace("\"", " ").replace("'", " ").strip();
-        if (clean.isEmpty()) return null;
-        return "\"" + clean + "\"";
+    private static List<String> splitSearchTokens(String term) {
+        if (term == null || term.isBlank()) return List.of();
+        List<String> out = new ArrayList<>();
+        for (String part : term.strip().split("\\s+")) {
+            String clean = part.replace("\"", "").replace("'", "").strip();
+            if (!clean.isEmpty() && out.size() < 4) out.add(clean);
+        }
+        return out;
+    }
+
+    private static String quoteFtsQuery(String term) {
+        List<String> tokens = splitSearchTokens(term);
+        if (tokens.isEmpty()) return null;
+        List<String> valid = new ArrayList<>();
+        for (String tk : tokens) {
+            if (tk.codePointCount(0, tk.length()) >= 3) valid.add("\"" + tk + "\"");
+        }
+        if (valid.isEmpty()) return null;
+        return String.join(" AND ", valid);
     }
 
     private static String escapeLike(String term) {

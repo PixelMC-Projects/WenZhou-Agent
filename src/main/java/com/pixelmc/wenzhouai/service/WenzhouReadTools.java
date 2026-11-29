@@ -78,8 +78,15 @@ public final class WenzhouReadTools {
                     .thenComposeAsync(
                             catalog -> {
                                 JsonObject result = catalog.resolveName(kind, name);
-                                if (result.has("entity_matches"))
+                                if (result.has("entity_matches")) {
+                                    String uniqueEntity = WzData.string(result, "unique_entity");
+                                    if (!uniqueEntity.isEmpty()) {
+                                        JsonObject preview = WzKnowledgeGraph.preview(uniqueEntity);
+                                        if (preview != null)
+                                            result.add("knowledge_graph_preview", preview);
+                                    }
                                     return CompletableFuture.completedFuture(result);
+                                }
                                 result.addProperty(
                                         "unreadable_language_files",
                                         catalog.unreadableLanguageFiles());
@@ -99,9 +106,11 @@ public final class WenzhouReadTools {
                                                     });
                                 if (!result.has("unique_item"))
                                     return CompletableFuture.completedFuture(result);
-                                ResourceLocation item =
-                                        ResourceLocation.tryParse(
-                                                result.get("unique_item").getAsString());
+                                String uniqueItemId = result.get("unique_item").getAsString();
+                                JsonObject kbPreview = WzKnowledgeGraph.preview(uniqueItemId);
+                                if (kbPreview != null)
+                                    result.add("knowledge_graph_preview", kbPreview);
+                                ResourceLocation item = ResourceLocation.tryParse(uniqueItemId);
                                 return server.submit(
                                         () -> {
                                             JsonObject recipes =

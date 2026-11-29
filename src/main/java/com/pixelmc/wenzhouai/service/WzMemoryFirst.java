@@ -53,7 +53,8 @@ final class WzMemoryFirst {
         if (checked
                 || tool.endsWith("_memory")
                 || tool.equals("find_item")
-                || tool.equals("calculate")) return null;
+                || tool.equals("calculate")
+                || tool.equals("query_knowledge_graph")) return null;
         var args = JsonParser.parseString(WzData.string(function, "arguments")).getAsJsonObject();
         if (tool.equals("query_game") && "knowledge_graph".equals(WzData.string(args, "kind")))
             return null;
