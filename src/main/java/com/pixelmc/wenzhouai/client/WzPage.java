@@ -753,8 +753,8 @@ public final class WzPage implements HubExternalPage {
     }
 
     private void drawQuickAskSetting(float y) {
-        draw.text("物品快捷提问", 40, y + 20, 13, ink, true);
-        draw.text("悬停物品时显示快捷提问提示。", 40, y + 38, 12, muted, false);
+        draw.text("物品快捷提问提示", 40, y + 20, 13, ink, true);
+        draw.text("仅控制悬停提示显示范围；关闭提示后仍可按快捷键提问。", 40, y + 38, 12, muted, false);
         float trackX = 40f, trackY = y + 48f, trackW = 250f, trackH = 32f;
         int trackFill = winter != null ? winter.soft() : alpha(ink, .05f);
         draw.roundRect(trackX, trackY, trackW, trackH, 10, trackFill);

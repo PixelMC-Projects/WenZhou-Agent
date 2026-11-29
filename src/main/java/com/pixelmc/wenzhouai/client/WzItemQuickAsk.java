@@ -112,9 +112,7 @@ public final class WzItemQuickAsk {
      */
     @SubscribeEvent(priority = EventPriority.NORMAL)
     public static void onTooltipPre(RenderTooltipEvent.Pre event) {
-        if (event.isCanceled()) return;
-        WzQuickAskPrefs.Mode mode = WzQuickAskPrefs.mode();
-        if (mode == WzQuickAskPrefs.Mode.OFF || KEY.isUnbound()) return;
+        if (event.isCanceled() || KEY.isUnbound()) return;
         ItemStack stack = event.getItemStack();
         if (stack == null || stack.isEmpty()) return;
 
@@ -207,9 +205,7 @@ public final class WzItemQuickAsk {
                         screen,
                         System.nanoTime());
         frameSnapshot = snap;
-        if (matchesMode(mode, jeiSource)) {
-            lastValidSnapshot = snap;
-        }
+        lastValidSnapshot = snap;
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
@@ -223,9 +219,8 @@ public final class WzItemQuickAsk {
         Font font = mc.font;
         boolean typing = isTypingInScreen(event.getScreen());
         String label = "按 [" + keyDisplayName() + "] 向问舟提问...";
-        String typingNote = typing ? "  输入中已暂停" : "";
 
-        MutableComponent textComponent = buildHintComponent(label, typingNote, typing);
+        MutableComponent textComponent = buildHintComponent(label, typing);
         FormattedCharSequence visualText = textComponent.getVisualOrderText();
         int textW = font.width(visualText);
         int subInnerW = Math.max(snap.contentW, textW);
@@ -284,37 +279,32 @@ public final class WzItemQuickAsk {
      */
     @SubscribeEvent(priority = EventPriority.LOW)
     public static void onScreenKeyPressed(ScreenEvent.KeyPressed.Pre event) {
-        if (event.isCanceled()) return;
-        WzQuickAskPrefs.Mode mode = WzQuickAskPrefs.mode();
-        if (mode == WzQuickAskPrefs.Mode.OFF || KEY.isUnbound()) return;
+        if (event.isCanceled() || KEY.isUnbound()) return;
         if (Screen.hasControlDown() || Screen.hasAltDown()) return;
         if (!KEY.matches(event.getKeyCode(), event.getScanCode())) return;
 
-        if (triggerQuickAsk(event.getScreen(), mode)) {
+        if (triggerQuickAsk(event.getScreen())) {
             event.setCanceled(true);
         }
     }
 
     @SubscribeEvent(priority = EventPriority.LOW)
     public static void onScreenMousePressed(ScreenEvent.MouseButtonPressed.Pre event) {
-        if (event.isCanceled()) return;
-        WzQuickAskPrefs.Mode mode = WzQuickAskPrefs.mode();
-        if (mode == WzQuickAskPrefs.Mode.OFF || KEY.isUnbound()) return;
+        if (event.isCanceled() || KEY.isUnbound()) return;
         if (!KEY.matchesMouse(event.getButton())) return;
 
-        if (triggerQuickAsk(event.getScreen(), mode)) {
+        if (triggerQuickAsk(event.getScreen())) {
             event.setCanceled(true);
         }
     }
 
-    private static boolean triggerQuickAsk(Screen screen, WzQuickAskPrefs.Mode mode) {
+    private static boolean triggerQuickAsk(Screen screen) {
         if (screen == null || screen instanceof HubScreen) return false;
         if (isTypingInScreen(screen)) return false;
 
         HoverSnapshot snap = lastValidSnapshot;
         if (snap == null || snap.screen != screen) return false;
         if (System.nanoTime() - snap.capturedAt > SNAPSHOT_TTL_NANOS) return false;
-        if (!matchesMode(mode, snap.jeiSource)) return false;
 
         WzPage page = liveWenzhouPage();
         if (page == null || !page.quickAskAvailable()) return false;
@@ -435,8 +425,7 @@ public final class WzItemQuickAsk {
      * Builds a single styled MutableComponent with per-codepoint blue-white gradient colors so
      * ModernUI's HarfBuzz text shaper lays out the entire run with crisp native kerning.
      */
-    private static MutableComponent buildHintComponent(
-            String label, String typingNote, boolean muted) {
+    private static MutableComponent buildHintComponent(String label, boolean muted) {
         MutableComponent root = Component.empty();
         int cpCount = label.codePointCount(0, label.length());
         int idx = 0;
@@ -450,9 +439,6 @@ public final class WzItemQuickAsk {
             root.append(Component.literal(glyph).withStyle(Style.EMPTY.withColor(rgb)));
             idx++;
             offset += charCount;
-        }
-        if (!typingNote.isEmpty()) {
-            root.append(Component.literal(typingNote).withStyle(Style.EMPTY.withColor(0x93A1B8)));
         }
         return root;
     }
