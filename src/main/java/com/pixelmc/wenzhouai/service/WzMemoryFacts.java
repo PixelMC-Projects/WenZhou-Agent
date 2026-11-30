@@ -43,19 +43,6 @@ final class WzMemoryFacts {
                     if (text(detail, "status").equals("live")
                             && item.equals(id(object(definition, "result"), "item")))
                         recipe(facts, id(definition, "id"), detail);
-                    else if (!item.isEmpty())
-                        for (var value : array(row, "recipe_ids")) {
-                            String recipe = id(value);
-                            if (!recipe.isEmpty())
-                                add(
-                                        facts,
-                                        "item",
-                                        item,
-                                        "obtain",
-                                        "配方产物",
-                                        "已加载的配方 " + recipe + " 声明产出 " + item + "。",
-                                        "recipe " + recipe);
-                        }
                 }
             }
             case "item_sources" -> itemSources(facts, target, result);

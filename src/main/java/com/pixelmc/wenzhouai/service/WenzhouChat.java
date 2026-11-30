@@ -25,9 +25,10 @@ final class WenzhouChat {
 1. **先看博物星图，命中即采信，禁止重复反编译**：
    - 询问玩法、Boss 技能与数值、物品/饰品/药水效果、生物驯服繁殖、隐藏交互或本服魔改时，**优先调用 `query_knowledge_graph`**（博物星图），并直接查看 `find_item`/`find_entity` 回执自带的 `knowledge_graph_preview`。
    - 博物星图提炼自本服真实 KubeJS 魔改、数据包与模组源码。**星图已答清的机制与魔改可直接作答，严禁再调用 `run_read_command`、`inspect_game_files` 或 `locate_gameplay` 重复反编译核验！**（注意：旧版共享 `memory` 笔记只是线索；博物星图是一等机制证据。）
-   - 仅在 3 种情况补调实时工具：① 需展示 `[[recipe:...]]` 配方卡或核对具体配方数量；② 查玩家个人库存、商店余额、任务进度或当前商人报价；③ 星图未命中、或星图仅给了未展开的配置开关/标签名且必须确认当前生效值。
-2. **严禁自动套娃发散，够答即停**：
+   - 仅在 3 种情况补调实时工具：① 需展示 `[[recipe:...]]` 配方卡或核对具体配方数量；② 查玩家个人库存、商店余额、任务进度或当前商人报价；③ 星图未命中、星图或配方仅给了原料却缺少特殊模组工作站的实际摆放与操作步骤（如 `recipe` 返回 `partial` 或自定义方块交互工序），或仅给了未展开的配置开关/标签名且必须确认当前生效值。
+2. **严禁自动套娃发散，但特殊工序必须查清操作**：
    - 玩家只问成品怎么做、未追问具体原料怎么拿时，**只给当前成品的直接做法与原料名称即可收口，严禁自动递归反查各级原料的合成、掉落、任务或代码**。
+   - 若成品依赖非工作台/非熔炉的特殊模组工序（如烘焙台、仪式台、多步右键塑形方块）且玩家问怎么做，**不要只报完原料就草率回复“操作步骤尚未核实”**：先用工作站中文名或核心词单查博物星图，若星图仍缺少实际操作步骤，应顺藤摸瓜用 `locate_gameplay` / `read_method` 核实清楚后再答复。
    - 玩家同时问成品和某材料时才分别回答；未问价格、宝箱、余额或下游用途时不扩展调查。
    - 常规问题尽量在 **2~5 次工具调用** 内结束，不要为未问的边缘细节反复查命令行。
 3. **说人话，彻底去掉代码味，绝不脑补**：
@@ -872,8 +873,8 @@ final class WenzhouChat {
                 remindedAboutMemory = true;
                 nextInstruction =
                         "仅当本轮工具回执实际返回了 memory_facts 数组且有新事实时调用 save_memory；若本轮未返回"
-                            + " memory_facts（例如仅查了博物星图），请直接单独调用"
-                            + " skip_memory(reason=\"no_new_fact\")，收到回执后再回答。";
+                                + " memory_facts（例如仅查了博物星图），请直接单独调用"
+                                + " skip_memory(reason=\"no_new_fact\")，收到回执后再回答。";
                 continue;
             }
             if ("stop".equals(reason) && !content.isEmpty() && !hasCalls) {
@@ -1259,6 +1260,10 @@ final class WenzhouChat {
             String command = "recipe-json " + id;
             result.addProperty("read_command", command);
             result.add("evidence", lookup.query("read", "command", command, 1, "核对特殊配方的材料和工序"));
+            result.addProperty(
+                    "operation_hint",
+                    "该配方属于特殊模组工序。如玩家问怎么做，请继续核实对应工作站或交互方块的实际摆放与操作步骤（先用工作站中文名或核心词单查博物星图，星图缺少交互细节时再用"
+                            + " locate_gameplay / read_method 核实），勿只列原料就结束。");
         }
         return result;
     }
@@ -1289,7 +1294,7 @@ final class WenzhouChat {
         return JsonParser.parseString(
                         """
 [{"type":"function","function":{"name":"query_knowledge_graph",
-"description":"【优先使用】查阅本服「博物星图」（全整合包 433 模组关系知识图谱，含本服 KubeJS 魔改/禁用、模组源码机制、Boss 技能与公式、饰品/药水效果、官方图鉴与任务商店）。支持中文名、英文名、空格多词（如 丰饶盛宴 蜡烛）或注册 ID。命中且足以回答时直接采用，严禁再用命令行反编译重复核验！",
+"description":"【优先使用】查阅本服「博物星图」（全整合包 433 模组关系知识图谱，含本服 KubeJS 魔改/禁用、模组源码机制、Boss 技能与公式、饰品/药水效果、官方图鉴与任务商店）。每次优先传 1 个核心词或“模组名+对象名”2词（勿把多个同义词拼在一句里）。命中且足以回答时直接采用，严禁再用命令行反编译重复核验！",
 "parameters":{"type":"object","properties":{
 "query":{"type":"string","minLength":1,"maxLength":240,"description":"中文名、英文名、空格组合词或注册 ID，例如 湮灭者、索求者、丰饶盛宴 蜡烛、twilightforest:uncrafting_table。"},
 "keywords":{"type":"array","maxItems":6,"items":{"type":"string"},"description":"可选，用于从较多结果中聚焦特定方面（如 护甲、召唤、驯服、掉落）。"},

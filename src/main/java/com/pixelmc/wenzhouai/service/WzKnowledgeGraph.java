@@ -484,6 +484,90 @@ public final class WzKnowledgeGraph {
             }
         }
 
+        // 5. Relaxed multi-token scoring fallback when synonyms/bilingual words made AND miss
+        //    (e.g. "bakery 烘焙台 烘焙站 baking station" -> still hits bakery:baker_station "烘焙台").
+        if (found.isEmpty() && tokens.size() >= 2) {
+            StringBuilder scoreExpr = new StringBuilder();
+            StringBuilder nameHitExpr = new StringBuilder();
+            StringBuilder anyOr = new StringBuilder();
+            for (int i = 0; i < tokens.size(); i++) {
+                if (i > 0) {
+                    scoreExpr.append(" + ");
+                    nameHitExpr.append(" + ");
+                    anyOr.append(" OR ");
+                }
+                scoreExpr.append(
+                        "(CASE WHEN n.name_zh = ? OR LOWER(n.name_en) = LOWER(?) THEN 6 WHEN"
+                            + " n.name_zh LIKE ? ESCAPE '\\' OR n.name_en LIKE ? ESCAPE '\\' OR"
+                            + " n.node_id LIKE ? ESCAPE '\\' THEN 3 WHEN n.mod_id LIKE ? ESCAPE"
+                            + " '\\' OR COALESCE(m.mod_name,'') LIKE ? ESCAPE '\\' THEN 1 ELSE 0"
+                            + " END)");
+                nameHitExpr.append(
+                        "(CASE WHEN n.name_zh LIKE ? ESCAPE '\\' OR n.name_en LIKE ? ESCAPE '\\'"
+                                + " OR n.node_id LIKE ? ESCAPE '\\' THEN 1 ELSE 0 END)");
+                anyOr.append(
+                        "(n.name_zh LIKE ? ESCAPE '\\' OR n.name_en LIKE ? ESCAPE '\\' OR"
+                                + " n.node_id LIKE ? ESCAPE '\\')");
+            }
+            String relaxedSql =
+                    "SELECT n.node_id, n.node_type, COALESCE(n.mod_id,''), COALESCE(n.name_zh,''),"
+                            + " COALESCE(n.name_en,''), ("
+                            + scoreExpr
+                            + ") AS score FROM nodes n LEFT JOIN mods m ON m.mod_id = n.mod_id"
+                            + " WHERE ("
+                            + anyOr
+                            + ") AND ("
+                            + nameHitExpr
+                            + ") >= 1 AND ("
+                            + scoreExpr
+                            + ") >= 4 ORDER BY score DESC, CASE n.node_type WHEN 'entity' THEN 0"
+                            + " WHEN 'item' THEN 1 WHEN 'mechanic' THEN 2 ELSE 3 END,"
+                            + " LENGTH(COALESCE(n.name_zh, n.node_id)) ASC LIMIT ?";
+            try (PreparedStatement ps = prepare(conn, relaxedSql)) {
+                int p = 1;
+                // SELECT scoreExpr
+                for (String tk : tokens) {
+                    String pat = "%" + escapeLike(tk) + "%";
+                    ps.setString(p++, tk);
+                    ps.setString(p++, tk);
+                    ps.setString(p++, pat);
+                    ps.setString(p++, pat);
+                    ps.setString(p++, pat);
+                    ps.setString(p++, pat);
+                    ps.setString(p++, pat);
+                }
+                // WHERE anyOr
+                for (String tk : tokens) {
+                    String pat = "%" + escapeLike(tk) + "%";
+                    ps.setString(p++, pat);
+                    ps.setString(p++, pat);
+                    ps.setString(p++, pat);
+                }
+                // WHERE nameHitExpr
+                for (String tk : tokens) {
+                    String pat = "%" + escapeLike(tk) + "%";
+                    ps.setString(p++, pat);
+                    ps.setString(p++, pat);
+                    ps.setString(p++, pat);
+                }
+                // WHERE scoreExpr >= 4
+                for (String tk : tokens) {
+                    String pat = "%" + escapeLike(tk) + "%";
+                    ps.setString(p++, tk);
+                    ps.setString(p++, tk);
+                    ps.setString(p++, pat);
+                    ps.setString(p++, pat);
+                    ps.setString(p++, pat);
+                    ps.setString(p++, pat);
+                    ps.setString(p++, pat);
+                }
+                ps.setInt(p, MAX_NODES);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next() && found.size() < MAX_NODES) addNode(found, rs);
+                }
+            }
+        }
+
         return new ArrayList<>(found.values());
     }
 
@@ -563,6 +647,49 @@ public final class WzKnowledgeGraph {
             }
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) rows.add(readEdge(rs));
+            }
+        }
+        // Relaxed multi-token edge fallback: require at least 2 distinct token hits so synonyms do
+        // not zero out the search while avoiding single-mod-name noise.
+        if (rows.isEmpty() && tokens.size() >= 2) {
+            StringBuilder hitScore = new StringBuilder();
+            StringBuilder anyOr = new StringBuilder();
+            for (int i = 0; i < tokens.size(); i++) {
+                if (i > 0) {
+                    hitScore.append(" + ");
+                    anyOr.append(" OR ");
+                }
+                hitScore.append(
+                        "(CASE WHEN summary LIKE ? ESCAPE '\\' OR src_id LIKE ? ESCAPE '\\' OR"
+                                + " dst_id LIKE ? ESCAPE '\\' THEN 1 ELSE 0 END)");
+                anyOr.append(
+                        "(summary LIKE ? ESCAPE '\\' OR src_id LIKE ? ESCAPE '\\' OR dst_id LIKE ?"
+                                + " ESCAPE '\\')");
+            }
+            String relaxedSql =
+                    "SELECT edge_id, src_id, dst_id, rel_type, summary, COALESCE(detail_json,''),"
+                            + " confidence, COALESCE(source_ref,''), ("
+                            + hitScore
+                            + ") AS hit_count FROM edges WHERE ("
+                            + anyOr
+                            + ") AND ("
+                            + hitScore
+                            + ") >= 2 ORDER BY hit_count DESC, "
+                            + priorityOrderSql("source_ref", "confidence", "rel_type")
+                            + ", edge_id ASC LIMIT 40";
+            try (PreparedStatement ps = prepare(conn, relaxedSql)) {
+                int p = 1;
+                for (int pass = 0; pass < 3; pass++) {
+                    for (String tk : tokens) {
+                        String pat = "%" + escapeLike(tk) + "%";
+                        ps.setString(p++, pat);
+                        ps.setString(p++, pat);
+                        ps.setString(p++, pat);
+                    }
+                }
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) rows.add(readEdge(rs));
+                }
             }
         }
         return rows;
@@ -716,10 +843,13 @@ public final class WzKnowledgeGraph {
 
     private static List<String> splitSearchTokens(String term) {
         if (term == null || term.isBlank()) return List.of();
+        Set<String> seen = new LinkedHashSet<>();
         List<String> out = new ArrayList<>();
         for (String part : term.strip().split("\\s+")) {
             String clean = part.replace("\"", "").replace("'", "").strip();
-            if (!clean.isEmpty() && out.size() < 4) out.add(clean);
+            if (!clean.isEmpty() && seen.add(clean.toLowerCase(Locale.ROOT)) && out.size() < 6) {
+                out.add(clean);
+            }
         }
         return out;
     }
