@@ -291,6 +291,17 @@ public final class WzKnowledgeGraph {
                 }
             }
 
+            // Auto-attach authoritative workstation operation guides for any special non-vanilla
+            // recipe_types referenced by the returned CRAFT_PROCESS edges (e.g.
+            // bakery:baking_station -> mechanic:bakery:rt_baking_station).
+            List<EdgeRow> workstationGuides = findWorkstationGuides(conn, collected, seenEdgeIds);
+            if (!workstationGuides.isEmpty()) {
+                List<EdgeRow> merged = new ArrayList<>(workstationGuides.size() + collected.size());
+                merged.addAll(workstationGuides);
+                merged.addAll(collected);
+                collected = merged;
+            }
+
             // Deduplicate repeated multi-ingredient summaries for the same recipe/mechanic.
             List<EdgeRow> deduped = deduplicateEdges(collected);
             boolean filterApplied = false;
@@ -569,6 +580,50 @@ public final class WzKnowledgeGraph {
         }
 
         return new ArrayList<>(found.values());
+    }
+
+    private static List<EdgeRow> findWorkstationGuides(
+            Connection conn, List<EdgeRow> collected, Set<Long> seenEdgeIds) throws SQLException {
+        Set<String> guideNodeIds = new LinkedHashSet<>();
+        for (EdgeRow e : collected) {
+            if (!"CRAFT_PROCESS".equals(e.relType)
+                    || e.detailJson == null
+                    || !e.detailJson.contains("\"recipe_type\"")) continue;
+            try {
+                JsonElement parsed = JsonParser.parseString(e.detailJson);
+                if (!parsed.isJsonObject()) continue;
+                String rt = WzData.string(parsed.getAsJsonObject(), "recipe_type").strip();
+                int colon = rt.indexOf(':');
+                if (colon <= 0 || colon >= rt.length() - 1) continue;
+                String ns = rt.substring(0, colon);
+                String path = rt.substring(colon + 1);
+                if ("minecraft".equals(ns) || "forge".equals(ns) || "kubejs".equals(ns)) continue;
+                guideNodeIds.add("mechanic:" + ns + ":rt_" + path.replace('/', '_'));
+                if (guideNodeIds.size() >= 3) break;
+            } catch (RuntimeException ignored) {
+                // Skip non-standard detail payloads.
+            }
+        }
+        if (guideNodeIds.isEmpty()) return List.of();
+        String placeholders =
+                String.join(",", java.util.Collections.nCopies(guideNodeIds.size(), "?"));
+        String sql =
+                "SELECT edge_id, src_id, dst_id, rel_type, summary, COALESCE(detail_json,''),"
+                        + " confidence, COALESCE(source_ref,'') FROM edges WHERE src_id IN ("
+                        + placeholders
+                        + ") ORDER BY edge_id ASC LIMIT 6";
+        List<EdgeRow> guides = new ArrayList<>();
+        try (PreparedStatement ps = prepare(conn, sql)) {
+            int i = 1;
+            for (String nid : guideNodeIds) ps.setString(i++, nid);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    EdgeRow row = readEdge(rs);
+                    if (seenEdgeIds.add(row.edgeId)) guides.add(row);
+                }
+            }
+        }
+        return guides;
     }
 
     private static List<EdgeRow> findOneHopEdges(Connection conn, List<NodeRow> nodes)
