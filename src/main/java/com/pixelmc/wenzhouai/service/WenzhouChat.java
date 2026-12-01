@@ -642,6 +642,9 @@ final class WenzhouChat {
         boolean retriedMarkup = false;
         boolean correctingReferences = false;
         boolean memoryConfirmed = !memoryEnabled;
+        boolean hasMemoryFacts = false;
+        int saveMemoryFailures = 0;
+        var seenReadCalls = new java.util.HashMap<String, String>();
         boolean remindedAboutMemory = false;
         String nextInstruction = null;
         boolean firstRequest = true;
@@ -868,14 +871,16 @@ final class WenzhouChat {
                     continue;
                 }
             }
-            if (!memoryConfirmed && !toolTurn) {
-                if (remindedAboutMemory) throw new Notice("模型未完成本轮记忆确认。");
-                remindedAboutMemory = true;
-                nextInstruction =
-                        "仅当本轮工具回执实际返回了 memory_facts 数组且有新事实时调用 save_memory；若本轮未返回"
-                                + " memory_facts（例如仅查了博物星图），请直接单独调用"
-                                + " skip_memory(reason=\"no_new_fact\")，收到回执后再回答。";
-                continue;
+            if (!memoryConfirmed && !toolTurn && hasMemoryFacts) {
+                if (remindedAboutMemory) {
+                    memoryConfirmed = true;
+                } else {
+                    remindedAboutMemory = true;
+                    nextInstruction =
+                            "本轮工具回执返回了 memory_facts，若有新结论请调用 save_memory，否则直接调用"
+                                    + " skip_memory(reason=\"no_new_fact\")，收到回执后再回答。";
+                    continue;
+                }
             }
             if ("stop".equals(reason) && !content.isEmpty() && !hasCalls) {
                 PublicAnswer answer = PublicAnswer.read(content);
@@ -976,27 +981,48 @@ final class WenzhouChat {
                     else if (WzBlockTools.LIST.equals(name) || WzBlockTools.READ.equals(name))
                         result = blockTools.execute(name, arguments, lookup);
                     else {
-                        if (name.equals("search_memory")) memory.explicitSearch();
-                        var notes = memory.before(name, function, question, lookup, trace);
-                        if (notes != null && WzData.number(notes, "total") > 0) {
+                        boolean dedupEligible =
+                                Set.of(
+                                                "query_game",
+                                                "query_knowledge_graph",
+                                                "locate_gameplay",
+                                                "read_method",
+                                                "search_memory",
+                                                "read_memory",
+                                                "inspect_game_files")
+                                        .contains(name);
+                        String dedupKey = dedupEligible ? name + "|" + arguments.strip() : "";
+                        if (dedupEligible && seenReadCalls.containsKey(dedupKey)) {
                             result = new JsonObject();
-                            result.add("memory_index", notes);
-                            result.addProperty("message", "所请求的工具尚未执行。先检查这些本服笔记是否相关，再决定查阅。");
+                            result.addProperty("status", "already_read");
+                            result.addProperty("previous_call_id", seenReadCalls.get(dedupKey));
+                            result.addProperty(
+                                    "note", "本轮已查询过完全相同的目标，请直接沿用上文回执，不要重复查询。");
                         } else {
-                            result =
-                                    dispatch(
-                                            function,
-                                            (mode, kind, target, page, purpose) -> {
-                                                if ("find_item".equals(kind))
-                                                    return evidence.findItem(target, lookup);
-                                                JsonObject receipt =
-                                                        lookup.query(
-                                                                mode, kind, target, page, purpose);
-                                                if ("event_outputs".equals(kind))
-                                                    evidence.observeAcquisition(receipt);
-                                                return receipt;
-                                            });
-                            if (notes != null) result.add("memory_index", notes);
+                            if (name.equals("search_memory")) memory.explicitSearch();
+                            var notes = memory.before(name, function, question, lookup, trace);
+                            if (notes != null && WzData.number(notes, "total") > 0) {
+                                result = new JsonObject();
+                                result.add("memory_index", notes);
+                                result.addProperty("message", "所请求的工具尚未执行。先检查这些本服笔记是否相关，再决定查阅。");
+                            } else {
+                                result =
+                                        dispatch(
+                                                function,
+                                                (mode, kind, target, page, purpose) -> {
+                                                    if ("find_item".equals(kind))
+                                                        return evidence.findItem(target, lookup);
+                                                    JsonObject receipt =
+                                                            lookup.query(
+                                                                    mode, kind, target, page, purpose);
+                                                    if ("event_outputs".equals(kind))
+                                                        evidence.observeAcquisition(receipt);
+                                                    return receipt;
+                                                });
+                                if (notes != null) result.add("memory_index", notes);
+                                if (dedupEligible && !result.has("error"))
+                                    seenReadCalls.put(dedupKey, callId);
+                            }
                         }
                     }
                 } catch (Exception failure) {
@@ -1026,6 +1052,19 @@ final class WenzhouChat {
                     memoryEnabled = false;
                     memoryConfirmed = true;
                     result.addProperty("privacy_note", "本人实时进度，仅用于回答提问者。本轮跳过共享笔记。");
+                }
+                if (result.has("memory_facts")
+                        && result.get("memory_facts").isJsonArray()
+                        && result.getAsJsonArray("memory_facts").size() > 0) {
+                    hasMemoryFacts = true;
+                }
+                if (name.equals("save_memory") && !result.has("saved")) {
+                    saveMemoryFailures++;
+                    if (saveMemoryFailures >= 2) {
+                        memoryConfirmed = true;
+                        result.addProperty(
+                                "note", "记忆保存多次校验未通过，本轮已自动跳过写入，请直接给出最终答复。");
+                    }
                 }
                 if (onlySaves) allSaved &= result.has("saved");
                 if (name.equals("skip_memory") && result.has("skipped")) memoryConfirmed = true;

@@ -188,13 +188,30 @@ final class WzTurnNotes {
             }
             if (n <= 0 || n > available.size())
                 return WzGameplayMemory.invalid("facts", "事实编号必须来自本轮 memory_facts。");
-            var fact = available.get(n - 1);
-            if (!subject.equals(fact.subject()))
-                return WzGameplayMemory.invalid("subject", "所选事实的主题必须与 subject 完全一致。");
-            if (!facet.equals(fact.facet()))
-                return WzGameplayMemory.invalid("facet", "所选事实的方面必须与 facet 完全一致。");
-            selected.add(fact);
+            selected.add(available.get(n - 1));
         }
+        String canonicalSubject = null;
+        String canonicalFacet = null;
+        boolean mixed = false;
+        for (var fact : selected) {
+            if (canonicalSubject == null) {
+                canonicalSubject = fact.subject();
+                canonicalFacet = fact.facet();
+            } else if (!canonicalSubject.equals(fact.subject()) || !canonicalFacet.equals(fact.facet())) {
+                mixed = true;
+                break;
+            }
+        }
+        if (mixed) {
+            var hint = new StringBuilder("同一次 save_memory 只能提交相同 subject 与 facet 的事实；请按下列归属分开提交：");
+            for (var id : ids) {
+                int n = id.getAsBigDecimal().intValueExact();
+                var fact = available.get(n - 1);
+                hint.append(" #").append(n).append("=").append(fact.subject()).append("/").append(fact.facet());
+            }
+            return WzGameplayMemory.invalid("facts", hint.toString());
+        }
+        // All selected facts share one authoritative server-generated subject & facet; auto-align and save.
         return memory.save(scope, List.copyOf(selected));
     }
 
