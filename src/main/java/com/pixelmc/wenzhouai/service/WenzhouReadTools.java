@@ -166,6 +166,9 @@ public final class WenzhouReadTools {
                                             server.getRecipeManager(),
                                             server.registryAccess(),
                                             name))
+                    .thenApplyAsync(
+                            WzItemEvidence::attachKnowledgePreviews,
+                            net.minecraft.Util.backgroundExecutor())
                     .exceptionally(ex -> message("unavailable", "本次预读未完成，可按物品 ID 单独查阅。"));
         ResourceLocation id = resourceId(name);
         if (id == null || page < 1)

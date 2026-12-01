@@ -23,7 +23,7 @@ final class WenzhouChat {
 
 ## 核心铁律（最高优先级）
 1. **先看博物星图，命中即采信，禁止重复反编译**：
-   - 询问玩法、Boss 技能与数值、物品/饰品/药水效果、生物驯服繁殖、隐藏交互或本服魔改时，**优先调用 `query_knowledge_graph`**（博物星图），并直接查看 `find_item`/`find_entity` 回执自带的 `knowledge_graph_preview`。
+   - 询问玩法、Boss 技能与数值、物品/饰品/药水效果、生物驯服繁殖、隐藏交互或本服魔改时，**优先调用 `query_knowledge_graph`**（博物星图），并直接查看玩家引用预读（`item_overview`）与 `find_item`/`find_entity` 回执自带的 `knowledge_graph_preview`（含同模组通用机制与 `related_nodes` 核心词条路标）。
    - 博物星图提炼自本服真实 KubeJS 魔改、数据包与模组源码。**星图已答清的机制与魔改可直接作答，严禁再调用 `run_read_command`、`inspect_game_files` 或 `locate_gameplay` 重复反编译核验！**（注意：旧版共享 `memory` 笔记只是线索；博物星图是一等机制证据。）
    - 仅在 3 种情况补调实时工具：① 需展示 `[[recipe:...]]` 配方卡或核对具体配方数量；② 查玩家个人库存、商店余额、任务进度或当前商人报价；③ 星图未命中、星图或配方仅给了原料却缺少特殊模组工作站的实际摆放与操作步骤（如 `recipe` 返回 `partial` 或自定义方块交互工序）、星图仅给了某机制/生物掉落但缺少关键触发或生成条件且玩家正在追问怎么获取、或仅给了未展开的配置开关/标签名且必须确认当前生效值。
 2. **严禁自动套娃发散，但特殊工序与缺失触发条件必须查清**：
@@ -64,6 +64,10 @@ final class WenzhouChat {
             Pattern.compile("<\\s*/?\\s*[|｜]+\\s*DSML", Pattern.CASE_INSENSITIVE);
     private static final String REPAIR_INSTRUCTION =
             "上一次响应的工具格式无效，没有执行。需要证据时请通过结构化 tool_calls 发起查询，已有足够证据时直接回答玩家。";
+    private static final String FINAL_ANSWER_INSTRUCTION =
+            "本轮查阅与记忆已结束，工具调用已关闭。禁止再调用任何工具或输出工具标签，请立即直接用通俗中文向玩家写出最终答复。";
+    private static final String NO_TOOLS_REPAIR_INSTRUCTION =
+            "工具调用已关闭，刚才的工具标记没有执行。严禁再调用任何工具或输出 DSML/XML 工具标签，请立即直接用通俗中文把已查到的结论清楚告诉玩家。";
 
     interface Model {
         JsonObject complete(JsonObject request) throws Exception;
@@ -353,40 +357,56 @@ final class WenzhouChat {
             var options = new JsonObject();
             options.addProperty("include_usage", true);
             request.add("stream_options", options);
-            HttpRequest post =
-                    HttpRequest.newBuilder(URI.create("https://api.deepseek.com/chat/completions"))
-                            .timeout(Duration.ofSeconds(100))
-                            .header("Authorization", "Bearer " + key)
-                            .header("Content-Type", "application/json")
-                            .POST(HttpRequest.BodyPublishers.ofString(request.toString()))
-                            .build();
             JsonObject quote = WenzhouBilling.quote(System.currentTimeMillis());
             if (!quote.has("period")) throw new Notice("当前时段的模型价格尚未核实，请联系服主更新计价日历。");
-            var stream =
-                    new WzCompletionStream(memoryDecisionPending(request) ? null : previews.get());
-            var pending = http.sendAsync(post, stream::body);
-            HttpResponse<Void> response;
-            try {
-                response = pending.get(100, java.util.concurrent.TimeUnit.SECONDS);
-            } catch (java.util.concurrent.ExecutionException
-                    | java.util.concurrent.TimeoutException e) {
-                throw new Notice("连接 DeepSeek 失败或超时，请检查联网状态后重试。");
-            } finally {
-                if (!pending.isDone()) pending.cancel(true);
+            JsonObject payload = request;
+            for (int attempt = 1; attempt <= 2; attempt++) {
+                HttpRequest post =
+                        HttpRequest.newBuilder(
+                                        URI.create("https://api.deepseek.com/chat/completions"))
+                                .timeout(Duration.ofSeconds(100))
+                                .header("Authorization", "Bearer " + key)
+                                .header("Content-Type", "application/json")
+                                .POST(HttpRequest.BodyPublishers.ofString(payload.toString()))
+                                .build();
+                var stream =
+                        new WzCompletionStream(
+                                memoryDecisionPending(payload) ? null : previews.get());
+                var pending = http.sendAsync(post, stream::body);
+                HttpResponse<Void> response;
+                try {
+                    response = pending.get(100, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (java.util.concurrent.ExecutionException
+                        | java.util.concurrent.TimeoutException e) {
+                    throw new Notice("连接 DeepSeek 失败或超时，请检查联网状态后重试。");
+                } finally {
+                    if (!pending.isDone()) pending.cancel(true);
+                }
+                if (response.statusCode() == 400
+                        && attempt == 1
+                        && "none".equals(string(payload, "tool_choice"))) {
+                    // Defensive fallback if an upstream endpoint rejects tool_choice="none".
+                    JsonObject stripped = payload.deepCopy();
+                    stripped.remove("tool_choice");
+                    stripped.remove("tools");
+                    payload = stripped;
+                    continue;
+                }
+                if (response.statusCode() != 200) {
+                    String hint =
+                            switch (response.statusCode()) {
+                                case 401, 403 -> "请检查测试 Key 是否有效。";
+                                case 402 -> "请检查 DeepSeek 账号余额。";
+                                case 429 -> "服务限流，请稍后再问。";
+                                default -> "本轮未完成。";
+                            };
+                    throw new Notice("DeepSeek 返回 HTTP " + response.statusCode() + "。" + hint);
+                }
+                JsonObject body = stream.response();
+                body.add("_wzQuote", quote);
+                return body;
             }
-            if (response.statusCode() != 200) {
-                String hint =
-                        switch (response.statusCode()) {
-                            case 401, 403 -> "请检查测试 Key 是否有效。";
-                            case 402 -> "请检查 DeepSeek 账号余额。";
-                            case 429 -> "服务限流，请稍后再问。";
-                            default -> "本轮未完成。";
-                        };
-                throw new Notice("DeepSeek 返回 HTTP " + response.statusCode() + "。" + hint);
-            }
-            JsonObject body = stream.response();
-            body.add("_wzQuote", quote);
-            return body;
+            throw new Notice("DeepSeek 请求重试后仍未完成。");
         };
     }
 
@@ -639,13 +659,14 @@ final class WenzhouChat {
         var evidence = new WzTurnEvidence(overview);
         boolean correctingCoverage = false;
         var reports = new java.util.HashSet<String>();
-        boolean retriedMarkup = false;
+        boolean retriedOpenMarkup = false;
+        boolean retriedClosedMarkup = false;
+        boolean retriedClosedToolCall = false;
+        boolean stripToolsEmergency = false;
         boolean correctingReferences = false;
         boolean memoryConfirmed = !memoryEnabled;
-        boolean hasMemoryFacts = false;
         int saveMemoryFailures = 0;
         var seenReadCalls = new java.util.HashMap<String, String>();
-        boolean remindedAboutMemory = false;
         String nextInstruction = null;
         boolean firstRequest = true;
         int modelRounds = 0;
@@ -702,7 +723,9 @@ final class WenzhouChat {
 """));
             }
             if (!unresolvedItems.isEmpty()) availableTools.add(WzItemChoice.confirmTool());
-            if (hasToolResults && blockTools.denial() == null) {
+            if (blockTools.denial() == null) {
+                // Keep tool schemas stable across Round 1 and Round 2+ to preserve provider KV
+                // cache.
                 for (var tool : availableTools) {
                     var parameters =
                             tool.getAsJsonObject()
@@ -773,7 +796,16 @@ final class WenzhouChat {
             }
             if (input.toString().length() > MAX_CONTEXT_CHARS)
                 throw new Notice("这段对话已达到上下文上限，请点击「新对话」继续。");
-            if (toolsOpen) request.add("tools", availableTools);
+            if (blockTools.denial() == null) {
+                if (toolsOpen) {
+                    request.add("tools", availableTools);
+                } else if (!stripToolsEmergency) {
+                    // Keep the identical tool schema in the prompt prefix so DeepSeek/OpenAI KV
+                    // cache stays hot on the final wrap-up round while forbidding tool calls.
+                    request.add("tools", availableTools);
+                    request.addProperty("tool_choice", "none");
+                }
+            }
             request.add("messages", input);
             long startedAt = System.currentTimeMillis();
             modelRounds++;
@@ -830,7 +862,15 @@ final class WenzhouChat {
                 finalHistory.add(message("assistant", answer.text()));
                 return new Result(finalHistory, answer.text(), "");
             }
-            if (memoryEnabled && memoryConfirmed && hasCalls) throw new Notice("记忆已确认，但模型未返回最终答复。");
+            if (!toolsOpen && hasCalls) {
+                if (!retriedClosedToolCall) {
+                    retriedClosedToolCall = true;
+                    stripToolsEmergency = true;
+                    nextInstruction = NO_TOOLS_REPAIR_INSTRUCTION;
+                    continue;
+                }
+                throw new Notice("本轮查阅已结束，但模型未能返回最终答复，请重试或换个问法。");
+            }
             if (offerTopicChoice && toolTurn) {
                 for (var call : calls) {
                     if (call.isJsonObject()
@@ -848,38 +888,41 @@ final class WenzhouChat {
                 }
             }
             if (leakedMarkup) {
-                // A textual imitation is neither a tool call nor a reliable partial answer.
-                assistant.remove("content");
-                if (assistant.has(WzResponses.CONTINUATION)) {
-                    var nativeItems = assistant.getAsJsonArray(WzResponses.CONTINUATION);
-                    for (int index = nativeItems.size() - 1; index >= 0; index--) {
-                        if ("message"
-                                .equals(
-                                        WzData.string(
-                                                nativeItems.get(index).getAsJsonObject(), "type")))
-                            nativeItems.remove(index);
-                    }
-                }
-                content = "";
-                if (!toolTurn
-                        && !retriedMarkup
-                        && ("stop".equals(reason)
-                                || "length".equals(reason)
-                                || "tool_calls".equals(reason))) {
-                    retriedMarkup = true;
-                    nextInstruction = REPAIR_INSTRUCTION;
-                    continue;
-                }
-            }
-            if (!memoryConfirmed && !toolTurn && hasMemoryFacts) {
-                if (remindedAboutMemory) {
-                    memoryConfirmed = true;
+                String rawContent = content;
+                boolean alreadyRetried = toolsOpen ? retriedOpenMarkup : retriedClosedMarkup;
+                String salvaged =
+                        !toolsOpen && retriedClosedMarkup ? salvageBeforeMarkup(rawContent) : "";
+                if (!salvaged.isEmpty()) {
+                    content = salvaged;
+                    leakedMarkup = false;
                 } else {
-                    remindedAboutMemory = true;
-                    nextInstruction =
-                            "本轮工具回执返回了 memory_facts，若有新结论请调用 save_memory，否则直接调用"
-                                    + " skip_memory(reason=\"no_new_fact\")，收到回执后再回答。";
-                    continue;
+                    // A textual imitation is neither a tool call nor a reliable partial answer.
+                    assistant.remove("content");
+                    if (assistant.has(WzResponses.CONTINUATION)) {
+                        var nativeItems = assistant.getAsJsonArray(WzResponses.CONTINUATION);
+                        for (int index = nativeItems.size() - 1; index >= 0; index--) {
+                            if ("message"
+                                    .equals(
+                                            WzData.string(
+                                                    nativeItems.get(index).getAsJsonObject(),
+                                                    "type"))) nativeItems.remove(index);
+                        }
+                    }
+                    content = "";
+                    if (!toolTurn
+                            && !alreadyRetried
+                            && ("stop".equals(reason)
+                                    || "length".equals(reason)
+                                    || "tool_calls".equals(reason))) {
+                        if (toolsOpen) {
+                            retriedOpenMarkup = true;
+                            nextInstruction = REPAIR_INSTRUCTION;
+                        } else {
+                            retriedClosedMarkup = true;
+                            nextInstruction = NO_TOOLS_REPAIR_INSTRUCTION;
+                        }
+                        continue;
+                    }
                 }
             }
             if ("stop".equals(reason) && !content.isEmpty() && !hasCalls) {
@@ -947,18 +990,25 @@ final class WenzhouChat {
                 String callId = string(item, "id");
                 if (callId.isEmpty()) throw new Notice("模型返回了无效的工具调用。");
                 JsonObject function = item.getAsJsonObject("function").deepCopy();
-                if (hasToolResults) {
-                    var args =
-                            JsonParser.parseString(string(function, "arguments")).getAsJsonObject();
-                    if (args.has("stage_report")) {
-                        String text = WzPublicCaption.clean(string(args, "stage_report"));
-                        args.remove("stage_report");
-                        function.addProperty("arguments", args.toString());
-                        if (!announced && !text.isEmpty() && reports.add(text)) {
-                            report.accept(text);
-                            announced = true;
+                try {
+                    var parsedArgs = JsonParser.parseString(string(function, "arguments"));
+                    if (parsedArgs.isJsonObject()) {
+                        var args = parsedArgs.getAsJsonObject();
+                        if (args.has("stage_report")) {
+                            String text = WzPublicCaption.clean(string(args, "stage_report"));
+                            args.remove("stage_report");
+                            function.addProperty("arguments", args.toString());
+                            if (hasToolResults
+                                    && !announced
+                                    && !text.isEmpty()
+                                    && reports.add(text)) {
+                                report.accept(text);
+                                announced = true;
+                            }
                         }
                     }
+                } catch (RuntimeException ignored) {
+                    // Malformed tool arguments are handled cleanly by dispatch validation below.
                 }
                 String name = string(function, "name");
                 boolean decision = name.equals("save_memory") || name.equals("skip_memory");
@@ -996,8 +1046,7 @@ final class WenzhouChat {
                             result = new JsonObject();
                             result.addProperty("status", "already_read");
                             result.addProperty("previous_call_id", seenReadCalls.get(dedupKey));
-                            result.addProperty(
-                                    "note", "本轮已查询过完全相同的目标，请直接沿用上文回执，不要重复查询。");
+                            result.addProperty("note", "本轮已查询过完全相同的目标，请直接沿用上文回执，不要重复查询。");
                         } else {
                             if (name.equals("search_memory")) memory.explicitSearch();
                             var notes = memory.before(name, function, question, lookup, trace);
@@ -1014,7 +1063,8 @@ final class WenzhouChat {
                                                         return evidence.findItem(target, lookup);
                                                     JsonObject receipt =
                                                             lookup.query(
-                                                                    mode, kind, target, page, purpose);
+                                                                    mode, kind, target, page,
+                                                                    purpose);
                                                     if ("event_outputs".equals(kind))
                                                         evidence.observeAcquisition(receipt);
                                                     return receipt;
@@ -1053,17 +1103,11 @@ final class WenzhouChat {
                     memoryConfirmed = true;
                     result.addProperty("privacy_note", "本人实时进度，仅用于回答提问者。本轮跳过共享笔记。");
                 }
-                if (result.has("memory_facts")
-                        && result.get("memory_facts").isJsonArray()
-                        && result.getAsJsonArray("memory_facts").size() > 0) {
-                    hasMemoryFacts = true;
-                }
                 if (name.equals("save_memory") && !result.has("saved")) {
                     saveMemoryFailures++;
                     if (saveMemoryFailures >= 2) {
                         memoryConfirmed = true;
-                        result.addProperty(
-                                "note", "记忆保存多次校验未通过，本轮已自动跳过写入，请直接给出最终答复。");
+                        result.addProperty("note", "记忆保存多次校验未通过，本轮已自动跳过写入，请直接给出最终答复。");
                     }
                 }
                 if (onlySaves) allSaved &= result.has("saved");
@@ -1074,6 +1118,9 @@ final class WenzhouChat {
                 if (blockTools.denial() != null) break;
             }
             if (allSaved) memoryConfirmed = true;
+            if (memoryEnabled && memoryConfirmed && blockTools.denial() == null) {
+                nextInstruction = FINAL_ANSWER_INSTRUCTION;
+            }
             hasToolResults = true;
         }
     }
@@ -1143,11 +1190,15 @@ final class WenzhouChat {
                             || args.getAsJsonArray("keywords").size() > 6)
                         return error("keywords 最多可附 6 个关键词。");
                     for (var value : args.getAsJsonArray("keywords")) {
-                        if (!value.isJsonPrimitive()
-                                || !value.getAsJsonPrimitive().isString()
-                                || !value.getAsString().matches("[\\p{L}0-9_$:./-]{1,80}"))
+                        if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString())
                             return error("关键词请使用名称或机制词。");
-                        hints.add(value.getAsString().toLowerCase(java.util.Locale.ROOT));
+                        String rawKw = value.getAsString().strip();
+                        if (rawKw.isEmpty() || !rawKw.matches("[\\p{L}0-9_$:./ -]{1,80}"))
+                            return error("关键词请使用名称或机制词。");
+                        for (String piece : rawKw.split("\\s+")) {
+                            if (!piece.isEmpty() && hints.size() < 10)
+                                hints.add(piece.toLowerCase(java.util.Locale.ROOT));
+                        }
                     }
                 }
             } catch (RuntimeException invalid) {
@@ -1269,15 +1320,22 @@ final class WenzhouChat {
                     || args.getAsJsonArray("keywords").size() > 6)
                 return error("标签、方法或知识图谱查询可附最多六个关键词。");
             for (var value : args.getAsJsonArray("keywords")) {
-                if (!value.isJsonPrimitive()
-                        || !value.getAsJsonPrimitive().isString()
-                        || !value.getAsString()
-                                .matches(
-                                        method || graph
-                                                ? "[\\p{L}0-9_$:./-]{1,80}"
-                                                : "[a-zA-Z0-9_:./-]{1,80}"))
+                if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString())
                     return error("关键词请使用名称或代码符号片段。");
-                hints.add(value.getAsString().toLowerCase(java.util.Locale.ROOT));
+                String rawKw = value.getAsString().strip();
+                if (graph) {
+                    if (rawKw.isEmpty() || !rawKw.matches("[\\p{L}0-9_$:./ -]{1,80}"))
+                        return error("关键词请使用名称或机制词。");
+                    for (String piece : rawKw.split("\\s+")) {
+                        if (!piece.isEmpty() && hints.size() < 10)
+                            hints.add(piece.toLowerCase(java.util.Locale.ROOT));
+                    }
+                } else {
+                    if (!rawKw.matches(
+                            method ? "[\\p{L}0-9_$:./-]{1,80}" : "[a-zA-Z0-9_:./-]{1,80}"))
+                        return error("关键词请使用名称或代码符号片段。");
+                    hints.add(rawKw.toLowerCase(java.util.Locale.ROOT));
+                }
             }
         }
         String options =
@@ -1369,30 +1427,40 @@ final class WenzhouChat {
 
     private static final String MEMORY_GUIDE =
             """
-玩法问题先看本轮 memory_index，没有摘要就用玩家原词或已知 ID 直接 search_memory；相关才 read_memory。旧版 evidenceBound=false 的笔记仅供定位，查证后才能引用。
-最终回答前确认记忆：仅当本轮工具回执里实际返回了 memory_facts 数组且有新事实时，才调用 save_memory（原样选用其中的 subject、facet 和事实编号，不要混入其他工具）。来自 query_knowledge_graph（博物星图）的结论已永久收录且不含 memory_facts，严禁对其调用 save_memory，直接单独调用 skip_memory(reason="no_new_fact") 即可。收到回执后回答。个人和队伍数据不得写入共享笔记。
+玩法问题先看本轮 memory_index 与博物星图预览；旧版 evidenceBound=false 的笔记仅供定位，查证后才能引用。
+共享记忆为完全可选：查清后直接回答玩家即可，**严禁**为了“跳过记忆”额外调用 `skip_memory` 多跑一轮！仅当你通过实时查证发现了博物星图尚未收录、且工具回执实际返回了 `memory_facts` 数组的重要新玩法时，才可选调用 `save_memory`（原样选用其中的 subject、facet 和事实编号，不要混入其他工具）。个人和队伍数据不得写入共享笔记。
 """;
     private static final JsonArray MEMORY_TOOLS =
             JsonParser.parseString(
                             """
 [
-  {"type":"function","function":{"name":"skip_memory","description":"本轮决定不写共享玩法笔记；查证完成后单独调用。若本轮仅查了博物星图或工具回执未返回 memory_facts，直接调用此工具并传 reason=no_new_fact。","parameters":{"type":"object","properties":{"reason":{"enum":["no_new_fact","insufficient_evidence","not_gameplay","storage_unavailable"],"type":"string"}},"required":["reason"],"additionalProperties":false}}},
+  {"type":"function","function":{"name":"skip_memory","description":"兼容保留工具，通常无需调用。查清后直接回答玩家即可，不要专门多跑一轮调用本工具。","parameters":{"type":"object","properties":{"reason":{"enum":["no_new_fact","insufficient_evidence","not_gameplay","storage_unavailable"],"type":"string"}},"required":["reason"],"additionalProperties":false}}},
   {"type":"function","function":{"name":"search_memory","description":"检索当前整合包的共享玩法笔记，只返回编号和概况；空关键词列目录。匹配物品 ID、别名、正文和代码符号。","parameters":{"type":"object","properties":{"keywords":{"type":"array","maxItems":6,"items":{"type":"string","maxLength":48}},"page":{"type":"integer","minimum":1}},"required":["keywords"],"additionalProperties":false}}},
   {"type":"function","function":{"name":"read_memory","description":"用检索结果的编号读取一条完整笔记及其核实时间、证据。","parameters":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}}},
-  {"type":"function","function":{"name":"save_memory","description":"仅在工具回执实际返回了 memory_facts 数组时调用；严禁对博物星图（query_knowledge_graph）结果调用。原样选择 memory_facts 中的 subject、facet 和事实 id，正文由服务器生成。","parameters":{"type":"object","properties":{"subject":{"type":"string"},"facet":{"enum":["obtain","uses","operation","conditions","effects","drops"],"type":"string"},"facts":{"type":"array","minItems":1,"maxItems":6,"items":{"type":"integer","minimum":1}}},"required":["subject","facet","facts"],"additionalProperties":false}}}
+  {"type":"function","function":{"name":"save_memory","description":"可选工具：仅在通过实时查证发现博物星图未收录的重要新玩法、且回执实际返回了 memory_facts 数组时调用；严禁对博物星图结果调用。调用后工具将关闭，下一轮直接回答玩家。","parameters":{"type":"object","properties":{"subject":{"type":"string"},"facet":{"enum":["obtain","uses","operation","conditions","effects","drops"],"type":"string"},"facts":{"type":"array","minItems":1,"maxItems":6,"items":{"type":"integer","minimum":1}}},"required":["subject","facet","facts"],"additionalProperties":false}}}
 ]
 """)
                     .getAsJsonArray();
 
+    /**
+     * Memory confirmation is no longer a mandatory blocking round before answering, so live text
+     * streaming previews can always run without waiting for a separate skip_memory turn.
+     */
     static boolean memoryDecisionPending(JsonObject request) {
-        var tools = request.getAsJsonArray("tools");
-        if (tools == null) return false;
-        for (var tool : tools) {
-            if ("skip_memory"
-                    .equals(string(tool.getAsJsonObject().getAsJsonObject("function"), "name")))
-                return true;
-        }
         return false;
+    }
+
+    /**
+     * Salvages valid answer text emitted before a trailing leaked DSML/tool markup block when tools
+     * are already closed and a retry still appended markup.
+     */
+    static String salvageBeforeMarkup(String content) {
+        if (content == null || content.isBlank()) return "";
+        var matcher = TOOL_MARKUP.matcher(content);
+        if (!matcher.find()) return "";
+        String prefix = content.substring(0, matcher.start()).strip();
+        if (prefix.length() < 15 || TOOL_MARKUP.matcher(prefix).find()) return "";
+        return prefix;
     }
 
     private WenzhouChat() {}

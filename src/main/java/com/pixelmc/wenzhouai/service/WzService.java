@@ -1325,7 +1325,8 @@ public final class WzService {
                                                 conversation,
                                                 "stage.report",
                                                 text);
-                                });
+                                },
+                                () -> sendDelta.accept(event("answer.reset", "")));
             } catch (WenzhouChat.TopicConfirmation requested) {
                 topic = true;
             } catch (InterruptedException cancelled) {

@@ -194,6 +194,12 @@ final class WzTerraGateway implements AutoCloseable {
                 if (!"function".equals(Wire.text(function.getAsJsonObject(), "type", 32)))
                     throw new IllegalArgumentException("仅允许问舟本地工具");
             result.add("tools", namespaces);
+            if (in.has("tool_choice")) {
+                String choice = Wire.text(in, "tool_choice", 16);
+                if (!Set.of("none", "auto").contains(choice))
+                    throw new IllegalArgumentException("无效的工具选择模式");
+                result.addProperty("tool_choice", choice);
+            }
         }
         return result;
     }

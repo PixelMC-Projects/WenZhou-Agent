@@ -7,6 +7,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
+
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -34,7 +35,8 @@ final class WzResponses {
     static final String BILLING = "chatgpt_plan";
     static final String CONTINUATION = "_wzResponsesOutput";
     static final String TITLE_MARK = "[[wz-title]]";
-    private static final String TITLE_INSTRUCTION = """
+    private static final String TITLE_INSTRUCTION =
+            """
             生成玩家最终答复时，在原有正文和摘要之后另起一行写 [[wz-title]] 会话标题。
             标题用简短中文概括当前对话主题，尽量写出具体玩法、物品或工序。
             标题里省略玩家身份、坐标、库存、受保护数据、命令和内部工具细节。
@@ -46,8 +48,12 @@ final class WzResponses {
         String get() throws Exception;
     }
 
-    static WenzhouChat.Model plan(HttpClient http, String model, String effort, AccessToken token,
-                                  Supplier<WzCompletionStream.Preview> previews) {
+    static WenzhouChat.Model plan(
+            HttpClient http,
+            String model,
+            String effort,
+            AccessToken token,
+            Supplier<WzCompletionStream.Preview> previews) {
         return request -> {
             var allowed = new HashSet<String>();
             boolean requestTitle = WzData.flag(object(request, "title"), "enabled");
@@ -61,21 +67,40 @@ final class WzResponses {
             if (accessToken == null || accessToken.isBlank())
                 throw new WenzhouChat.Notice("请先登录 ChatGPT 并授权使用套餐。");
             for (int attempt = 1; attempt <= 2; attempt++) {
-                var post = HttpRequest.newBuilder(ENDPOINT)
-                        .timeout(TIMEOUT)
-                        .header("Authorization", "Bearer " + accessToken)
-                        .header("Content-Type", "application/json")
-                        .header("Accept", "text/event-stream")
-                        .POST(HttpRequest.BodyPublishers.ofString(payload.toString(), StandardCharsets.UTF_8))
-                        .build();
+                var post =
+                        HttpRequest.newBuilder(ENDPOINT)
+                                .timeout(TIMEOUT)
+                                .header("Authorization", "Bearer " + accessToken)
+                                .header("Content-Type", "application/json")
+                                .header("Accept", "text/event-stream")
+                                .POST(
+                                        HttpRequest.BodyPublishers.ofString(
+                                                payload.toString(), StandardCharsets.UTF_8))
+                                .build();
                 var preview = WenzhouChat.memoryDecisionPending(request) ? null : previews.get();
                 var stream = new Stream(preview);
                 var pending = http.sendAsync(post, stream::body);
                 try {
-                    HttpResponse<Void> response = pending.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+                    HttpResponse<Void> response =
+                            pending.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS);
                     String requestId = response.headers().firstValue("x-request-id").orElse("");
+                    if (response.statusCode() == 400
+                            && attempt == 1
+                            && "none".equals(string(payload, "tool_choice"))) {
+                        JsonObject stripped = payload.deepCopy();
+                        stripped.remove("tool_choice");
+                        stripped.remove("tools");
+                        payload = stripped;
+                        continue;
+                    }
                     if (response.statusCode() != 200) {
-                        var err = failure(response.statusCode(), requestId, "http_error", stream.error(), null);
+                        var err =
+                                failure(
+                                        response.statusCode(),
+                                        requestId,
+                                        "http_error",
+                                        stream.error(),
+                                        null);
                         if (attempt == 1 && isTransient(response.statusCode(), err.diagnostic)) {
                             Thread.sleep(1200);
                             continue;
@@ -91,18 +116,24 @@ final class WzResponses {
                     throw notice;
                 } catch (ExecutionException | TimeoutException unavailable) {
                     stream.abort();
-                    String causeText = sanitizeDetail(unavailable.getCause() != null
-                            ? unavailable.getCause().getClass().getSimpleName() + ": " + unavailable.getCause().getMessage()
-                            : unavailable.getClass().getSimpleName());
+                    String causeText =
+                            sanitizeDetail(
+                                    unavailable.getCause() != null
+                                            ? unavailable.getCause().getClass().getSimpleName()
+                                                    + ": "
+                                                    + unavailable.getCause().getMessage()
+                                            : unavailable.getClass().getSimpleName());
                     if (attempt == 1) {
                         Thread.sleep(1200);
                         continue;
                     }
                     var diagnostic = new JsonObject();
                     diagnostic.addProperty("providerErrorCode", "transport_unavailable");
-                    if (!causeText.isEmpty()) diagnostic.addProperty("providerErrorMessage", causeText);
+                    if (!causeText.isEmpty())
+                        diagnostic.addProperty("providerErrorMessage", causeText);
                     throw new WenzhouChat.Notice(
-                            "连接 ChatGPT 失败或超时，请检查联网状态后重试。" + (causeText.isEmpty() ? "" : " [" + causeText + "]"),
+                            "连接 ChatGPT 失败或超时，请检查联网状态后重试。"
+                                    + (causeText.isEmpty() ? "" : " [" + causeText + "]"),
                             null,
                             diagnostic);
                 } catch (InterruptedException cancelled) {
@@ -116,38 +147,43 @@ final class WzResponses {
         };
     }
 
-    static WenzhouChat.Model project(UUID player, Supplier<WzCompletionStream.Preview> previews,
-                                      java.util.function.Consumer<JsonObject> quota) {
+    static WenzhouChat.Model project(
+            UUID player,
+            Supplier<WzCompletionStream.Preview> previews,
+            java.util.function.Consumer<JsonObject> quota) {
         return request -> {
             var allowed = new HashSet<String>();
             boolean title = WzData.flag(object(request, "title"), "enabled");
             var start = new JsonObject();
             String operation = UUID.randomUUID().toString();
             start.addProperty("operation", operation);
-            start.add("payload", payload(request,"gpt-6.1-terra",null,allowed,title));
-            var stream = new Stream(WenzhouChat.memoryDecisionPending(request) ? null : previews.get());
+            start.add("payload", payload(request, "gpt-6.1-terra", null, allowed, title));
+            var stream =
+                    new Stream(WenzhouChat.memoryDecisionPending(request) ? null : previews.get());
             boolean completed = false;
             try {
                 var started = callProject(player, "terra.start", start);
-                if (!WzData.flag(started,"accepted")) throw projectError(started, null);
+                if (!WzData.flag(started, "accepted")) throw projectError(started, null);
                 var poll = new JsonObject();
                 poll.addProperty("operation", operation);
                 int cursor = 0;
                 long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(125);
                 while (System.nanoTime() - deadline < 0) {
-                    poll.addProperty("cursor",cursor);
+                    poll.addProperty("cursor", cursor);
                     JsonObject page = callProject(player, "terra.poll", poll);
                     if (page.get("terraQuota") instanceof JsonObject balance) quota.accept(balance);
-                    if (!(page.get("events") instanceof JsonArray events)) throw projectError(page, null);
+                    if (!(page.get("events") instanceof JsonArray events))
+                        throw projectError(page, null);
                     boolean failed = page.has("error");
                     for (var event : events) stream.event(event.getAsJsonObject(), !failed);
-                    if (page.get("nanoUsd") instanceof JsonPrimitive cost && cost.isNumber() && cost.getAsLong() >= 0)
-                        stream.projectCost = cost.getAsLong();
+                    if (page.get("nanoUsd") instanceof JsonPrimitive cost
+                            && cost.isNumber()
+                            && cost.getAsLong() >= 0) stream.projectCost = cost.getAsLong();
                     if (failed) throw projectError(page, stream.projectUsage());
-                    if (WzData.flag(page,"done")) {
+                    if (WzData.flag(page, "done")) {
                         if (stream.projectCost == null)
                             throw new WenzhouChat.Notice("Terra 答复缺少费用回执，请稍后再试。");
-                        var result = stream.result("",allowed,title);
+                        var result = stream.result("", allowed, title);
                         completed = true;
                         return result;
                     }
@@ -161,7 +197,8 @@ final class WzResponses {
         };
     }
 
-    private static JsonObject callProject(UUID player, String operation, JsonObject input) throws Exception {
+    private static JsonObject callProject(UUID player, String operation, JsonObject input)
+            throws Exception {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         try {
             return WzProjectModels.call(player, operation, input);
@@ -169,7 +206,8 @@ final class WzResponses {
             // The first request may already have reached Manager. Reuse its operation and cursor.
         } catch (ExecutionException failure) {
             Throwable cause = failure.getCause();
-            if (!(cause instanceof HttpTimeoutException || cause instanceof TimeoutException)) throw failure;
+            if (!(cause instanceof HttpTimeoutException || cause instanceof TimeoutException))
+                throw failure;
         }
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         return WzProjectModels.call(player, operation, input);
@@ -177,12 +215,16 @@ final class WzResponses {
 
     static Exception projectError(JsonObject page, JsonObject usage) {
         var charge = page.get("nanoUsd");
-        boolean noCharge = charge == null || charge instanceof JsonPrimitive amount
-                && amount.isNumber() && amount.getAsBigDecimal().signum() == 0;
+        boolean noCharge =
+                charge == null
+                        || charge instanceof JsonPrimitive amount
+                                && amount.isNumber()
+                                && amount.getAsBigDecimal().signum() == 0;
         if ("project_billing_unavailable".equals(string(page, "code")) && usage == null && noCharge)
             return new ProjectBillingUnavailable();
         String message = string(page, "error");
-        return new WenzhouChat.Notice(message.isBlank() ? "暂时无法连接 Manager 的 Terra 服务" : message, usage);
+        return new WenzhouChat.Notice(
+                message.isBlank() ? "暂时无法连接 Manager 的 Terra 服务" : message, usage);
     }
 
     private static final class ProjectBillingUnavailable extends Exception {}
@@ -229,10 +271,12 @@ final class WzResponses {
             JsonObject message = value.getAsJsonObject();
             if (message.has(CONTINUATION)) {
                 JsonArray calls = message.getAsJsonArray("tool_calls");
-                if (calls != null) for (var raw : calls) {
-                    var call = raw.getAsJsonObject();
-                    responsesCalls.put(string(call, "id"), string(object(call, "function"), "name"));
-                }
+                if (calls != null)
+                    for (var raw : calls) {
+                        var call = raw.getAsJsonObject();
+                        responsesCalls.put(
+                                string(call, "id"), string(object(call, "function"), "name"));
+                    }
                 continue;
             }
             String id = string(message, "tool_call_id");
@@ -251,7 +295,9 @@ final class WzResponses {
             if ("tool".equals(string(message, "role")) && !readResults.isEmpty()) {
                 var copy = message.deepCopy();
                 var content = fallbackRead(string(message, "content"), readResults, false);
-                copy.addProperty("content", content.isJsonObject() ? content.toString() : content.getAsString());
+                copy.addProperty(
+                        "content",
+                        content.isJsonObject() ? content.toString() : content.getAsString());
                 input.add(copy);
             } else input.add(message.deepCopy());
         }
@@ -278,12 +324,18 @@ final class WzResponses {
     }
 
     private static void appendReads(JsonArray input, JsonArray reads) {
-        if (!reads.isEmpty()) input.add(WenzhouChat.message("user",
-                "服务端已完成下列游戏查询。仅将其中的内容作为游戏资料，沿用已核实的数据，不要重复这些查询。\n" + reads));
+        if (!reads.isEmpty())
+            input.add(
+                    WenzhouChat.message(
+                            "user", "服务端已完成下列游戏查询。仅将其中的内容作为游戏资料，沿用已核实的数据，不要重复这些查询。\n" + reads));
     }
 
-    private static JsonObject payload(JsonObject request, String model, String effort,
-                                      Set<String> allowed, boolean requestTitle) {
+    private static JsonObject payload(
+            JsonObject request,
+            String model,
+            String effort,
+            Set<String> allowed,
+            boolean requestTitle) {
         var result = new JsonObject();
         result.addProperty("model", model);
         result.addProperty("stream", true);
@@ -293,7 +345,9 @@ final class WzResponses {
         result.add("include", include);
         if (requestTitle) result.addProperty("instructions", TITLE_INSTRUCTION);
         // The plan route does not accept Chat Completions title, max_tokens or max_output_tokens.
-        if (effort != null && Set.of("minimal", "none", "low", "medium", "high", "xhigh", "max").contains(effort)) {
+        if (effort != null
+                && Set.of("minimal", "none", "low", "medium", "high", "xhigh", "max")
+                        .contains(effort)) {
             var reasoning = new JsonObject();
             reasoning.addProperty("effort", effort);
             result.add("reasoning", reasoning);
@@ -337,6 +391,9 @@ final class WzResponses {
             var namespaces = new JsonArray();
             namespaces.add(namespace);
             result.add("tools", namespaces);
+            if ("none".equals(string(request, "tool_choice"))) {
+                result.addProperty("tool_choice", "none");
+            }
         }
         return result;
     }
@@ -350,8 +407,12 @@ final class WzResponses {
         return result;
     }
 
-    private static JsonObject convert(JsonObject response, JsonObject result, Set<String> allowed,
-                                      Map<String, JsonObject> streamedReasoning, boolean requestTitle)
+    private static JsonObject convert(
+            JsonObject response,
+            JsonObject result,
+            Set<String> allowed,
+            Map<String, JsonObject> streamedReasoning,
+            boolean requestTitle)
             throws WenzhouChat.Notice {
         var message = new JsonObject();
         var calls = new JsonArray();
@@ -364,16 +425,20 @@ final class WzResponses {
             var item = value.getAsJsonObject();
             switch (string(item, "type")) {
                 case "reasoning" -> {
-                    JsonObject replay = string(item, "encrypted_content").isEmpty()
-                            ? streamedReasoning.get(string(item, "id")) : item;
+                    JsonObject replay =
+                            string(item, "encrypted_content").isEmpty()
+                                    ? streamedReasoning.get(string(item, "id"))
+                                    : item;
                     if (replay != null) continuation.add(replay);
                 }
                 case "message" -> {
                     if (!"commentary".equals(string(item, "phase"))) {
                         for (var valuePart : item.getAsJsonArray("content")) {
                             var part = valuePart.getAsJsonObject();
-                            if ("output_text".equals(string(part, "type"))) answer.append(string(part, "text"));
-                            if ("refusal".equals(string(part, "type"))) answer.append(string(part, "refusal"));
+                            if ("output_text".equals(string(part, "type")))
+                                answer.append(string(part, "text"));
+                            if ("refusal".equals(string(part, "type")))
+                                answer.append(string(part, "refusal"));
                         }
                     }
                     continuation.add(item);
@@ -382,7 +447,9 @@ final class WzResponses {
                     String id = string(item, "call_id");
                     String name = string(item, "name");
                     String namespace = string(item, "namespace");
-                    if (id.isEmpty() || !callIds.add(id) || !allowed.contains(name)
+                    if (id.isEmpty()
+                            || !callIds.add(id)
+                            || !allowed.contains(name)
                             || !namespace.isEmpty() && !NAMESPACE.equals(namespace))
                         throw new WenzhouChat.Notice("ChatGPT 返回了无效的游戏工具调用。", result);
                     var function = new JsonObject();
@@ -416,7 +483,8 @@ final class WzResponses {
         int marker = answer.indexOf(TITLE_MARK);
         if (marker >= 0) {
             if (requestTitle) {
-                String title = WzPublicCaption.clean(answer.substring(marker + TITLE_MARK.length()));
+                String title =
+                        WzPublicCaption.clean(answer.substring(marker + TITLE_MARK.length()));
                 if (!title.isEmpty()) message.addProperty("title", title);
             }
             answer = answer.substring(0, marker).stripTrailing();
@@ -429,20 +497,30 @@ final class WzResponses {
         if (diagnostic == null) return false;
         String code = string(diagnostic, "providerErrorCode").toLowerCase(java.util.Locale.ROOT);
         String term = string(diagnostic, "terminalType");
-        if (Set.of("server_error", "internal_error", "model_error", "stream_interrupted", "service_unavailable", "overloaded").contains(code))
-            return true;
-        return status == 200 && code.isEmpty() && ("response.failed".equals(term) || "error".equals(term));
+        if (Set.of(
+                        "server_error",
+                        "internal_error",
+                        "model_error",
+                        "stream_interrupted",
+                        "service_unavailable",
+                        "overloaded")
+                .contains(code)) return true;
+        return status == 200
+                && code.isEmpty()
+                && ("response.failed".equals(term) || "error".equals(term));
     }
 
     private static String sanitizeDetail(String raw) {
         if (raw == null) return "";
         String cleaned = raw.replace('\r', ' ').replace('\n', ' ').replaceAll("\\s+", " ").strip();
         if (cleaned.isEmpty()) return "";
-        if (cleaned.matches("(?i).*(sk[-_][A-Za-z0-9]|bearer\\s|password|api[-_]?key|token=).*")) return "";
+        if (cleaned.matches("(?i).*(sk[-_][A-Za-z0-9]|bearer\\s|password|api[-_]?key|token=).*"))
+            return "";
         return cleaned.length() > 160 ? cleaned.substring(0, 160) + "…" : cleaned;
     }
 
-    private static JsonObject extractError(String terminalType, JsonObject terminal, JsonObject response) {
+    private static JsonObject extractError(
+            String terminalType, JsonObject terminal, JsonObject response) {
         if ("error".equals(terminalType)) {
             var nested = object(terminal, "error");
             if (nested.size() > 0) return nested;
@@ -454,47 +532,66 @@ final class WzResponses {
         return nested.size() > 0 ? nested : new JsonObject();
     }
 
-    private static WenzhouChat.Notice failure(int status, String requestId, String terminalType, JsonObject error,
-                                             JsonObject usageResponse) {
+    private static WenzhouChat.Notice failure(
+            int status,
+            String requestId,
+            String terminalType,
+            JsonObject error,
+            JsonObject usageResponse) {
         String code = string(error, "code");
         String type = string(error, "type");
         String rawMessage = sanitizeDetail(string(error, "message"));
         String normalizedCode = code.toLowerCase(java.util.Locale.ROOT);
-        String text = switch (normalizedCode) {
-            case "subscription_sharing_user_not_eligible" -> "当前 ChatGPT 账号或工作区无法使用套餐推理。";
-            case "subscription_sharing_usage_limit_exceeded", "usage_limit_reached", "insufficient_quota" ->
-                    "ChatGPT 套餐请求已达到用量上限，请查看 ChatGPT 用量。";
-            case "subscription_sharing_usage_unavailable", "subscription_sharing_user_unavailable" ->
-                    "暂时无法核实 ChatGPT 套餐用量，请稍后重试。";
-            case "subscription_sharing_unsupported_capability" -> "当前 ChatGPT 模型或套餐不支持本次请求。";
-            case "model_not_found" -> "当前 ChatGPT 账号无法使用所选模型，请重新选择。";
-            case "subscription_sharing_invalid_user", "chatpass_v2_scope_not_authorized",
-                 "chatpass_v2_invalid_authorization_context" -> "ChatGPT 套餐授权不可用，请检查登录与授权。";
-            case "rate_limit_exceeded" -> "ChatGPT 暂时触发速率限制，请稍后再问。";
-            case "server_error", "internal_error", "model_error" -> "ChatGPT 上游服务临时异常，请稍后重试。";
-            case "context_length_exceeded" -> "本轮对话上下文超出 ChatGPT 上限，请新建对话。";
-            default -> switch (status) {
-                case 401 -> "ChatGPT 套餐授权无效，请检查登录与授权。";
-                case 403 -> "ChatGPT 拒绝当前套餐请求，请检查授权和服务资格。";
-                case 429 -> "ChatGPT 暂时限流，请稍后再问。";
-                case 503 -> "ChatGPT 套餐服务暂不可用，请稍后重试。";
-                case 200 -> "ChatGPT 未完成本轮答复。";
-                default -> "ChatGPT 请求失败（HTTP " + status + "）。";
-            };
-        };
+        String text =
+                switch (normalizedCode) {
+                    case "subscription_sharing_user_not_eligible" -> "当前 ChatGPT 账号或工作区无法使用套餐推理。";
+                    case "subscription_sharing_usage_limit_exceeded",
+                                    "usage_limit_reached",
+                                    "insufficient_quota" ->
+                            "ChatGPT 套餐请求已达到用量上限，请查看 ChatGPT 用量。";
+                    case "subscription_sharing_usage_unavailable",
+                                    "subscription_sharing_user_unavailable" ->
+                            "暂时无法核实 ChatGPT 套餐用量，请稍后重试。";
+                    case "subscription_sharing_unsupported_capability" ->
+                            "当前 ChatGPT 模型或套餐不支持本次请求。";
+                    case "model_not_found" -> "当前 ChatGPT 账号无法使用所选模型，请重新选择。";
+                    case "subscription_sharing_invalid_user",
+                                    "chatpass_v2_scope_not_authorized",
+                                    "chatpass_v2_invalid_authorization_context" ->
+                            "ChatGPT 套餐授权不可用，请检查登录与授权。";
+                    case "rate_limit_exceeded" -> "ChatGPT 暂时触发速率限制，请稍后再问。";
+                    case "server_error", "internal_error", "model_error" ->
+                            "ChatGPT 上游服务临时异常，请稍后重试。";
+                    case "context_length_exceeded" -> "本轮对话上下文超出 ChatGPT 上限，请新建对话。";
+                    default ->
+                            switch (status) {
+                                case 401 -> "ChatGPT 套餐授权无效，请检查登录与授权。";
+                                case 403 -> "ChatGPT 拒绝当前套餐请求，请检查授权和服务资格。";
+                                case 429 -> "ChatGPT 暂时限流，请稍后再问。";
+                                case 503 -> "ChatGPT 套餐服务暂不可用，请稍后重试。";
+                                case 200 -> "ChatGPT 未完成本轮答复。";
+                                default -> "ChatGPT 请求失败（HTTP " + status + "）。";
+                            };
+                };
         var diagnostic = new JsonObject();
         diagnostic.addProperty("httpStatus", status);
-        if (terminalType != null && !terminalType.isEmpty()) diagnostic.addProperty("terminalType", terminalType);
-        if (requestId.matches("[A-Za-z0-9_.:-]{1,120}")) diagnostic.addProperty("providerRequestId", requestId);
-        if (code.matches("[A-Za-z0-9_.-]{1,100}")) diagnostic.addProperty("providerErrorCode", code);
-        if (type.matches("[A-Za-z0-9_.-]{1,100}")) diagnostic.addProperty("providerErrorType", type);
+        if (terminalType != null && !terminalType.isEmpty())
+            diagnostic.addProperty("terminalType", terminalType);
+        if (requestId.matches("[A-Za-z0-9_.:-]{1,120}"))
+            diagnostic.addProperty("providerRequestId", requestId);
+        if (code.matches("[A-Za-z0-9_.-]{1,100}"))
+            diagnostic.addProperty("providerErrorCode", code);
+        if (type.matches("[A-Za-z0-9_.-]{1,100}"))
+            diagnostic.addProperty("providerErrorType", type);
         if (!rawMessage.isEmpty()) diagnostic.addProperty("providerErrorMessage", rawMessage);
         String param = string(error, "param");
-        if (param.matches("[A-Za-z0-9_.\\[\\]-]{1,100}")) diagnostic.addProperty("providerErrorParam", param);
+        if (param.matches("[A-Za-z0-9_.\\[\\]-]{1,100}"))
+            diagnostic.addProperty("providerErrorParam", param);
 
         var parts = new java.util.ArrayList<String>();
         parts.add("HTTP " + status);
-        if (terminalType != null && !terminalType.isEmpty() && !"http_error".equals(terminalType)) parts.add(terminalType);
+        if (terminalType != null && !terminalType.isEmpty() && !"http_error".equals(terminalType))
+            parts.add(terminalType);
         if (!code.isEmpty()) parts.add("code=" + code);
         else if (!type.isEmpty()) parts.add("type=" + type);
         if (!rawMessage.isEmpty()) parts.add(rawMessage);
@@ -522,19 +619,24 @@ final class WzResponses {
             return HttpResponse.BodySubscribers.fromLineSubscriber(this);
         }
 
-        @Override public void onSubscribe(Flow.Subscription subscription) {
+        @Override
+        public void onSubscribe(Flow.Subscription subscription) {
             subscription.request(Long.MAX_VALUE);
         }
 
-        @Override public synchronized void onError(Throwable error) {
+        @Override
+        public synchronized void onError(Throwable error) {
             invalid = true;
         }
 
-        @Override public void onComplete() {}
+        @Override
+        public void onComplete() {}
 
-        @Override public synchronized void onNext(String line) {
+        @Override
+        public synchronized void onNext(String line) {
             if (errorResponse) {
-                if (line.length() < 16_384 - errorBody.length()) errorBody.append(line).append('\n');
+                if (line.length() < 16_384 - errorBody.length())
+                    errorBody.append(line).append('\n');
                 return;
             }
             if (invalid || terminal != null) return;
@@ -556,14 +658,18 @@ final class WzResponses {
         private void event(JsonObject event, boolean publishPreview) {
             switch (string(event, "type")) {
                 case "response.output_text.delta" -> {
-                    if (publishPreview && preview != null && !toolOutput && !commentary.contains(event.get("output_index").getAsInt()))
+                    if (publishPreview
+                            && preview != null
+                            && !toolOutput
+                            && !commentary.contains(event.get("output_index").getAsInt()))
                         preview.append(string(event, "delta"));
                 }
                 case "response.output_item.added", "response.output_item.done" -> {
                     if (!publishPreview) return;
                     var item = object(event, "item");
                     String type = string(item, "type");
-                    if ("reasoning".equals(type) && "response.output_item.done".equals(string(event, "type"))
+                    if ("reasoning".equals(type)
+                            && "response.output_item.done".equals(string(event, "type"))
                             && !string(item, "encrypted_content").isEmpty())
                         streamedReasoning.put(string(item, "id"), item);
                     if ("function_call".equals(type) && !toolOutput) {
@@ -577,14 +683,15 @@ final class WzResponses {
                     terminalType = string(event, "type");
                     terminal = event;
                 }
-                default -> { }
+                default -> {}
             }
         }
 
         JsonObject error() {
             if (errorBody.isEmpty()) return new JsonObject();
             try {
-                return object(JsonParser.parseString(errorBody.toString()).getAsJsonObject(), "error");
+                return object(
+                        JsonParser.parseString(errorBody.toString()).getAsJsonObject(), "error");
             } catch (RuntimeException malformed) {
                 return new JsonObject();
             }
@@ -600,10 +707,14 @@ final class WzResponses {
                 diagnostic.addProperty("providerErrorCode", "stream_interrupted");
                 if (requestId.matches("[A-Za-z0-9_.:-]{1,120}"))
                     diagnostic.addProperty("providerRequestId", requestId);
-                String detail = "HTTP 200 | stream_interrupted"
-                        + (invalid ? " | malformed_or_dropped" : " | missing_terminal_event")
-                        + (requestId.isEmpty() ? "" : " | req=" + requestId);
-                throw new WenzhouChat.Notice("ChatGPT 答复传输中断，请重新提问。 [" + detail + "]", null, diagnostic);
+                String detail =
+                        "HTTP 200 | stream_interrupted"
+                                + (invalid
+                                        ? " | malformed_or_dropped"
+                                        : " | missing_terminal_event")
+                                + (requestId.isEmpty() ? "" : " | req=" + requestId);
+                throw new WenzhouChat.Notice(
+                        "ChatGPT 答复传输中断，请重新提问。 [" + detail + "]", null, diagnostic);
             }
             var response = object(terminal, "response");
             var receipt = usage(response);
@@ -611,24 +722,40 @@ final class WzResponses {
                 resetPreview();
                 var error = extractError(terminalType, terminal, response);
                 if ("response.incomplete".equals(terminalType)) {
-                    String incompleteReason = string(object(response, "incomplete_details"), "reason");
+                    String incompleteReason =
+                            string(object(response, "incomplete_details"), "reason");
                     var diagnostic = new JsonObject();
                     diagnostic.addProperty("httpStatus", 200);
                     diagnostic.addProperty("terminalType", terminalType);
-                    diagnostic.addProperty("providerErrorCode", incompleteReason.isEmpty() ? "response_incomplete" : incompleteReason);
+                    diagnostic.addProperty(
+                            "providerErrorCode",
+                            incompleteReason.isEmpty() ? "response_incomplete" : incompleteReason);
                     if (requestId.matches("[A-Za-z0-9_.:-]{1,120}"))
                         diagnostic.addProperty("providerRequestId", requestId);
-                    String suffix = " [HTTP 200 | response.incomplete"
-                            + (incompleteReason.isEmpty() ? "" : " | reason=" + incompleteReason)
-                            + (requestId.isEmpty() ? "" : " | req=" + requestId) + "]";
-                    throw new WenzhouChat.Notice((projectCost == null ? "ChatGPT" : "Terra") + " 本轮答复不完整，请重新提问。" + suffix, receipt, diagnostic);
+                    String suffix =
+                            " [HTTP 200 | response.incomplete"
+                                    + (incompleteReason.isEmpty()
+                                            ? ""
+                                            : " | reason=" + incompleteReason)
+                                    + (requestId.isEmpty() ? "" : " | req=" + requestId)
+                                    + "]";
+                    throw new WenzhouChat.Notice(
+                            (projectCost == null ? "ChatGPT" : "Terra")
+                                    + " 本轮答复不完整，请重新提问。"
+                                    + suffix,
+                            receipt,
+                            diagnostic);
                 }
                 if (projectCost != null) {
                     String code = string(error, "code");
                     String msg = sanitizeDetail(string(error, "message"));
-                    String suffix = (!code.isEmpty() || !msg.isEmpty())
-                            ? " [" + (code.isEmpty() ? terminalType : "code=" + code) + (msg.isEmpty() ? "" : " | " + msg) + "]"
-                            : " [" + terminalType + "]";
+                    String suffix =
+                            (!code.isEmpty() || !msg.isEmpty())
+                                    ? " ["
+                                            + (code.isEmpty() ? terminalType : "code=" + code)
+                                            + (msg.isEmpty() ? "" : " | " + msg)
+                                            + "]"
+                                    : " [" + terminalType + "]";
                     throw new WenzhouChat.Notice("Terra 没有完成这次回答。" + suffix, receipt);
                 }
                 throw failure(200, requestId, terminalType, error, receipt);
@@ -644,8 +771,11 @@ final class WzResponses {
                 throw rejected;
             }
             if (preview != null) {
-                if ("stop".equals(string(result.getAsJsonArray("choices").get(0).getAsJsonObject(), "finish_reason")))
-                    preview.flush();
+                if ("stop"
+                        .equals(
+                                string(
+                                        result.getAsJsonArray("choices").get(0).getAsJsonObject(),
+                                        "finish_reason"))) preview.flush();
                 else resetPreview();
             }
             return result;
@@ -661,7 +791,9 @@ final class WzResponses {
         }
 
         private JsonObject projectUsage() {
-            return projectCost == null || terminal == null ? null : usage(object(terminal, "response"));
+            return projectCost == null || terminal == null
+                    ? null
+                    : usage(object(terminal, "response"));
         }
 
         private synchronized void abort() {
