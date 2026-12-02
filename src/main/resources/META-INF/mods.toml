@@ -8,6 +8,7 @@ modId="wenzhouai"
 version="${file.jarVersion}"
 displayName="问舟 AI"
 displayURL="https://github.com/PixelMC-Projects/WenZhou-Agent"
+logoFile="logo.png"
 authors="PixelMC Projects"
 description='''旅人手册中的服务器玩法助手。'''
 
