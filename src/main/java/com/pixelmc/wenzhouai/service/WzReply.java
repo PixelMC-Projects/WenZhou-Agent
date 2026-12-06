@@ -24,6 +24,13 @@ final class WzReply {
                     "\\[\\[(recipe|item|stack):("
                             + RESOURCE_ID
                             + "|[a-z0-9-]{36})(?:\\|[^\\]\\r\\n]{0,120})?]]");
+    // Unwrap accidental inline-code backticks around [[item:...]] / [[stack:...]] / [[recipe:...]]
+    // so stripped recipe cards never leave empty `` and item chips never show dangling backticks.
+    private static final Pattern WRAPPED_REFERENCE =
+            Pattern.compile(
+                    "`+[ \\t]*(\\[\\[(?:recipe|item|stack):(?:"
+                            + RESOURCE_ID
+                            + "|[a-z0-9-]{36})(?:\\|[^\\]\\r\\n]{0,120})?]])[ \\t]*`+");
     private static final Pattern VALID_RESOURCE = Pattern.compile(RESOURCE_ID);
     private static final Pattern CLAUSES = Pattern.compile("[，,。！？!?；;\n]|以及|另外|同时|顺便");
     private static final Pattern CRAFT = Pattern.compile("合成|配方|制作|打造|(?:怎么|如何|怎样)(?:做|摆)|工作台");
@@ -529,7 +536,11 @@ final class WzReply {
     }
 
     private Projection project(String answer) {
-        String source = safeLength(CONTROL.matcher(answer).replaceAll("").strip());
+        String source =
+                safeLength(
+                        WRAPPED_REFERENCE
+                                .matcher(CONTROL.matcher(answer).replaceAll("").strip())
+                                .replaceAll("$1"));
         var matcher = REFERENCE.matcher(source);
         Projection result = new Projection();
         int previous = 0;

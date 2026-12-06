@@ -64,12 +64,6 @@ record WzEvidenceSummary(String outcome, String detail) {
         }
         if (kind.equals("food_book_stats") && status.equals("mod_not_installed"))
             return new WzEvidenceSummary("未安装", WzFoodBook.MISSING);
-        if (kind.equals("skip_memory") && result.has("skipped"))
-            return new WzEvidenceSummary("未写入", "未写入 · " + string(result, "skipped"));
-        if (kind.equals("save_memory") && status.equals("invalid_request"))
-            return new WzEvidenceSummary("正在整理", "正在调整玩法笔记");
-        if ("memory".equals(mode) && !status.isEmpty())
-            return new WzEvidenceSummary("记忆操作未完成", string(result, "message"));
         if ("pack_changes".equals(status))
             return new WzEvidenceSummary("已检索", WzPackChanges.caption(result));
         if (result.has("suggestions"))
@@ -78,12 +72,6 @@ record WzEvidenceSummary(String outcome, String detail) {
                     "精确标签未命中 · 相关标签 "
                             + number(result.getAsJsonObject("suggestions"), "total")
                             + " 项");
-        if ("memory".equals(mode) && status.isEmpty()) {
-            if (result.has("matches"))
-                return new WzEvidenceSummary("已检索", "匹配 " + number(result, "total") + " 条玩法笔记");
-            if (result.has("saved")) return new WzEvidenceSummary("已更新", "已保存到当前整合包档案");
-            return new WzEvidenceSummary("已读取", "当前整合包的玩法笔记");
-        }
         return switch (status) {
             case "calculated" ->
                     new WzEvidenceSummary(

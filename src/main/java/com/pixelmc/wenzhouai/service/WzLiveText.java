@@ -1,11 +1,13 @@
 package com.pixelmc.wenzhouai.service;
 
+import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
-import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
-/** Filters protocol markers even when split across provider chunks and batches Minecraft packets. */
+/**
+ * Filters protocol markers even when split across provider chunks and batches Minecraft packets.
+ */
 final class WzLiveText implements WzCompletionStream.Preview {
     private static final Pattern INTERNAL = Pattern.compile("<\\s*/?\\s*[|｜]");
     private final Function<String, String> itemName;
@@ -21,13 +23,17 @@ final class WzLiveText implements WzCompletionStream.Preview {
         this(itemName, send, null);
     }
 
-    WzLiveText(Function<String, String> itemName, BiConsumer<String, String> send, java.util.function.Consumer<String> itemDelta) {
+    WzLiveText(
+            Function<String, String> itemName,
+            BiConsumer<String, String> send,
+            java.util.function.Consumer<String> itemDelta) {
         this.itemDelta = itemDelta;
         this.itemName = itemName;
         this.send = send;
     }
 
-    @Override public void append(String fragment) {
+    @Override
+    public void append(String fragment) {
         if (hidden) return;
         String raw = highSurrogate + fragment;
         highSurrogate = "";
@@ -39,7 +45,10 @@ final class WzLiveText implements WzCompletionStream.Preview {
                 break;
             }
             int bytes = cp < 128 ? 1 : cp < 2048 ? 2 : cp < 65536 ? 3 : 4;
-            if (rawBytes + bytes > 8000) { rawBytes = 8000; break; }
+            if (rawBytes + bytes > 8000) {
+                rawBytes = 8000;
+                break;
+            }
             rawBytes += bytes;
             end += Character.charCount(cp);
         }
@@ -47,6 +56,37 @@ final class WzLiveText implements WzCompletionStream.Preview {
         int i = 0;
         while (i < pending.length()) {
             char c = pending.charAt(i);
+            if (c == '`') {
+                // Hold a leading backtick briefly if it might wrap a [[item:...]] / [[recipe:...]]
+                // marker so streaming doesn't flash dangling backticks before the final answer.
+                if (i + 1 == pending.length()) break;
+                if (pending.charAt(i + 1) == '[') {
+                    if (i + 2 == pending.length()) break;
+                    if (pending.charAt(i + 2) == '[') {
+                        int tokenEnd = pending.indexOf("]]", i + 3);
+                        if (tokenEnd < 0) break;
+                        if (tokenEnd + 2 == pending.length()) break;
+                        if (pending.charAt(tokenEnd + 2) == '`') {
+                            String token = pending.substring(i + 1, tokenEnd + 2);
+                            if (token.equals("[[wz-summary]]")
+                                    || token.equals(WzResponses.TITLE_MARK)) {
+                                hidden = true;
+                                break;
+                            }
+                            if (token.startsWith("[[item:") || token.startsWith("[[stack:")) {
+                                if (itemDelta == null) ready.append(itemName.apply(token));
+                                else {
+                                    flushReady();
+                                    itemDelta.accept(token);
+                                    sent = true;
+                                }
+                            }
+                            i = tokenEnd + 3;
+                            continue;
+                        }
+                    }
+                }
+            }
             if (c == '[') {
                 if (i + 1 == pending.length()) break;
                 if (pending.charAt(i + 1) == '[') {
@@ -70,7 +110,11 @@ final class WzLiveText implements WzCompletionStream.Preview {
                 }
             } else if (c == '<') {
                 var marker = INTERNAL.matcher(pending).region(i, pending.length());
-                if (marker.lookingAt()) { reset(); hidden = true; return; }
+                if (marker.lookingAt()) {
+                    reset();
+                    hidden = true;
+                    return;
+                }
                 if (marker.hitEnd()) break;
             }
             ready.append(c);
@@ -89,13 +133,18 @@ final class WzLiveText implements WzCompletionStream.Preview {
         ready.setLength(0);
     }
 
-    @Override public void flush() {
-        if (!hidden && pending.toString().equals("[")) ready.append('[');
+    @Override
+    public void flush() {
+        if (!hidden && !pending.isEmpty()) {
+            String rest = pending.toString();
+            if (rest.equals("[") || rest.equals("`") || rest.equals("`[")) ready.append(rest);
+        }
         pending.setLength(0);
         flushReady();
     }
 
-    @Override public void reset() {
+    @Override
+    public void reset() {
         if (sent) send.accept("answer.reset", "");
         pending.setLength(0);
         ready.setLength(0);

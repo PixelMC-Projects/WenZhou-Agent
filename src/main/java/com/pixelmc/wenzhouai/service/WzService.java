@@ -388,8 +388,6 @@ public final class WzService {
     }
 
     private static final class Runtime {
-        private final WzGameplayMemory gameplayMemory =
-                new WzGameplayMemory(SETTINGS.getParent().resolve("memory"));
         final MinecraftServer server;
         final WzSettings settings = new WzSettings(SETTINGS);
         volatile WzOwnerModels ownerModels;
@@ -1022,10 +1020,7 @@ public final class WzService {
             var packContext = new WzPackContext(question);
             var workbench =
                     blockEvidence.isEmpty() ? WzReply.WorkbenchRequest.parse(question) : null;
-            var names =
-                    workbench == null
-                            ? CompletableFuture.<WzRegisteredItems.Catalog>completedFuture(null)
-                            : WzRegisteredItems.index(server).exceptionally(unavailable -> null);
+            var names = WzRegisteredItems.index(server).exceptionally(unavailable -> null);
             WzReply rich =
                     new WzReply(
                             id -> {
@@ -1127,7 +1122,7 @@ public final class WzService {
                                     : WenzhouChat.official(apiKey, previews);
             var model =
                     new WenzhouChat.TitledModel(provider, !WzHistory.hasGeneratedTitle(previous));
-            WzTurnNotes notes = new WzTurnNotes(gameplayMemory, player);
+            WzTurnNotes notes = new WzTurnNotes();
             if (projectUnavailable)
                 publicEvent(
                         player,
@@ -1183,15 +1178,6 @@ public final class WzService {
                                     }
                                     String lookupId = UUID.randomUUID().toString();
                                     boolean calculation = kind.equals("calculate");
-                                    JsonObject memoryArgs =
-                                            "memory".equals(mode)
-                                                    ? com.google.gson.JsonParser.parseString(target)
-                                                            .getAsJsonObject()
-                                                    : null;
-                                    String summaryHint =
-                                            "read_memory".equals(kind)
-                                                    ? notes.listedSummary(string(memoryArgs, "id"))
-                                                    : "";
                                     JsonObject blockInput =
                                             "block".equals(mode)
                                                     ? com.google.gson.JsonParser.parseString(target)
@@ -1200,12 +1186,7 @@ public final class WzService {
                                     var activity =
                                             blockInput == null
                                                     ? WzToolActivity.start(
-                                                            mode,
-                                                            kind,
-                                                            target,
-                                                            purpose,
-                                                            memoryArgs,
-                                                            summaryHint)
+                                                            mode, kind, target, purpose)
                                                     : WzBlockToolActivity.start(
                                                             kind, blockInput, blockEvidence);
                                     publicEvent(
@@ -1219,55 +1200,49 @@ public final class WzService {
                                             activity.icon(),
                                             "");
                                     JsonObject evidence =
-                                            "memory".equals(mode)
-                                                    ? notes.execute(kind, memoryArgs)
-                                                    : calculation
-                                                            ? WzCalculator.calculate(target)
-                                                            : awaitLookup(
-                                                                    mode,
-                                                                    kind,
-                                                                    server.submit(
-                                                                                    () -> {
-                                                                                        if (run
-                                                                                                        .stopped()
-                                                                                                || session.hidden
-                                                                                                || active
-                                                                                                        != this
-                                                                                                || generation(
-                                                                                                                player)
-                                                                                                        != generation)
-                                                                                            return CompletableFuture
-                                                                                                    .completedFuture(
-                                                                                                            new JsonObject());
-                                                                                        if (blockInput
-                                                                                                != null) {
-                                                                                            var
-                                                                                                    result =
-                                                                                                            world
-                                                                                                                    .inspect(
-                                                                                                                            blockInput,
-                                                                                                                            WzBlockTools
-                                                                                                                                    .READ
-                                                                                                                                    .equals(
-                                                                                                                                            kind));
-                                                                                            return CompletableFuture
-                                                                                                    .completedFuture(
-                                                                                                            result);
-                                                                                        }
-                                                                                        return WenzhouReadTools
-                                                                                                .query(
-                                                                                                        server,
-                                                                                                        mode,
-                                                                                                        kind,
-                                                                                                        target,
-                                                                                                        page,
-                                                                                                        purpose,
-                                                                                                        player,
-                                                                                                        packContext);
-                                                                                    })
-                                                                            .thenCompose(
-                                                                                    result ->
-                                                                                            result));
+                                            calculation
+                                                    ? WzCalculator.calculate(target)
+                                                    : awaitLookup(
+                                                            mode,
+                                                            kind,
+                                                            server.submit(
+                                                                            () -> {
+                                                                                if (run.stopped()
+                                                                                        || session.hidden
+                                                                                        || active
+                                                                                                != this
+                                                                                        || generation(
+                                                                                                        player)
+                                                                                                != generation)
+                                                                                    return CompletableFuture
+                                                                                            .completedFuture(
+                                                                                                    new JsonObject());
+                                                                                if (blockInput
+                                                                                        != null) {
+                                                                                    var result =
+                                                                                            world
+                                                                                                    .inspect(
+                                                                                                            blockInput,
+                                                                                                            WzBlockTools
+                                                                                                                    .READ
+                                                                                                                    .equals(
+                                                                                                                            kind));
+                                                                                    return CompletableFuture
+                                                                                            .completedFuture(
+                                                                                                    result);
+                                                                                }
+                                                                                return WenzhouReadTools
+                                                                                        .query(
+                                                                                                server,
+                                                                                                mode,
+                                                                                                kind,
+                                                                                                target,
+                                                                                                page,
+                                                                                                purpose,
+                                                                                                player,
+                                                                                                packContext);
+                                                                            })
+                                                                    .thenCompose(result -> result));
                                     check(player, generation);
                                     stopHidden(session);
                                     if (blockInput != null)

@@ -2,15 +2,13 @@ import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {ErrorNotice} from '@manager-console/titles/ui.jsx';
 import {request} from './wenzhou/api.js';
 import Records from './wenzhou/Records.jsx';
-import Knowledge from './wenzhou/Knowledge.jsx';
 import Service from './wenzhou/Service.jsx';
 import './wenzhou/workspace.css';
 
-export default function Workspace({page, theme, toast, setUnsaved, gameConnected, historyRevision, playersRevision, serviceRevision, presenceRevision, knowledgeRevision}) {
+export default function Workspace({page, theme, toast, setUnsaved, gameConnected, historyRevision, playersRevision, serviceRevision, presenceRevision}) {
   return <div className="titles-module wza-module" data-theme={theme}>
     {page === 'wenzhou-service'
       ? <ServiceSettings serviceRevision={serviceRevision} toast={toast} setUnsaved={setUnsaved} gameConnected={gameConnected}/>
-      : page === 'wenzhou-knowledge' ? <Knowledge revision={knowledgeRevision}/>
       : <Records key={page} recordsRevision={historyRevision === undefined ? undefined : historyRevision + '/' + playersRevision}
           presenceRevision={presenceRevision} terraRevision={serviceRevision} people={page === 'wenzhou-players'} toast={toast} gameConnected={gameConnected}/>}
   </div>;
