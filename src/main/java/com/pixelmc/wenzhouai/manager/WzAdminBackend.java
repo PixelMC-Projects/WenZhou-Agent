@@ -63,7 +63,11 @@ public final class WzAdminBackend {
         return switch (operation) {
             case "status" -> withQuotaSettings(data.settings(operation, input));
             case "chatgpt.status" -> data.settings(operation, input);
-            case "chatgpt.login", "chatgpt.cancel", "chatgpt.logout", "chatgpt.models" -> {
+            case "chatgpt.login",
+                    "chatgpt.cancel",
+                    "chatgpt.logout",
+                    "chatgpt.models",
+                    "gemini.configure" -> {
                 audit(operator, operation, null, null);
                 yield data.settings(operation, input);
             }

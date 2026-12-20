@@ -1,7 +1,7 @@
 import {extensionRequest, request as managerRequest} from '@manager-console/transport.js';
 
-const liveReads = new Set(['player', 'sessions', 'thread', 'thread.usage']);
-const liveWrites = new Set(['credential.set', 'credential.remove', 'reasoning.set']);
+const liveReads = new Set(['status', 'player', 'sessions', 'thread', 'thread.usage']);
+const liveWrites = new Set(['credential.set', 'credential.remove', 'reasoning.set', 'gemini.configure']);
 
 export async function request(operation, input = {}, signal, gameConnected = false) {
   if (operation.startsWith('chatgpt.') || liveWrites.has(operation)) {

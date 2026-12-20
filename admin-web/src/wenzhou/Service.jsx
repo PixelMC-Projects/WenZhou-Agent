@@ -4,7 +4,7 @@ import { formatTime } from './data.js';
 import ModelSettings from './ModelSettings.jsx';
 import ChatGptSettings from './ChatGptSettings.jsx';
 
-export default function Service({credential,reasoningEffort,quotaEnabled,weeklyQuotaNanoYuan,resetRevision,toast,setUnsaved,update,gameConnected,serviceRevision}) {
+export default function Service({credential,gemini,reasoningEffort,quotaEnabled,weeklyQuotaNanoYuan,resetRevision,toast,setUnsaved,update,gameConnected,serviceRevision}) {
   const [modelDirty,setModelDirty]=useState(false);
 
   useEffect(()=>{
@@ -16,6 +16,7 @@ export default function Service({credential,reasoningEffort,quotaEnabled,weeklyQ
     <ChatGptSettings online={gameConnected} revision={serviceRevision} toast={toast}/>
     <ModelSettings credential={credential} updatedAt={formatTime(credential?.updatedAt)}
       enabled={quotaEnabled} limit={weeklyQuotaNanoYuan} resetRevision={resetRevision} onDirty={setModelDirty} toast={toast}
+      gemini={gemini} onGemini={async body=>update(await request('gemini.configure',body))}
       terraApi={request} terraRevision={serviceRevision}
       online={gameConnected} effort={reasoningEffort==='medium'?'high':reasoningEffort || 'low'}
       onEffort={async value=>update(await request('reasoning.set',{value}))}

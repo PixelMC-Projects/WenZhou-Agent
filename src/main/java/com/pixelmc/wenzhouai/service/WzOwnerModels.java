@@ -28,24 +28,43 @@ final class WzOwnerModels {
         return owner.equals(player);
     }
 
-    record Turn(String model, String effort, long session) {
-        boolean project() { return WzProjectModels.TERRA.equals(model); }
-        boolean deepseek() { return DEEPSEEK.equals(model); }
-        boolean plan() { return !deepseek() && !project(); }
-        String selection() { return project() ? model : model + "/" + effort; }
+    enum Kind {
+        DEEPSEEK,
+        CHATGPT_PLAN,
+        TERRA_API,
+        GEMINI_API
     }
 
-    JsonObject view(String global) throws Exception {
-        JsonObject row = directory.read(owner, WzDirectory.MODEL_PREFERENCES).get(4, TimeUnit.SECONDS);
-        return viewFrom(object(row, "value"), global);
+    record Turn(Kind kind, String model, String effort, long session) {
+        boolean project() {
+            return kind == Kind.TERRA_API;
+        }
+
+        boolean deepseek() {
+            return kind == Kind.DEEPSEEK;
+        }
+
+        boolean plan() {
+            return kind == Kind.CHATGPT_PLAN;
+        }
+
+        boolean gemini() {
+            return kind == Kind.GEMINI_API;
+        }
+
+        String selection() {
+            return project() || gemini() ? model : model + "/" + effort;
+        }
     }
 
-    private JsonObject viewFrom(JsonObject saved, String global) {
+    JsonObject viewFrom(JsonObject saved, String global) {
         JsonObject view = new JsonObject();
         JsonArray models = catalog();
         String selected = string(saved, "model");
-        if (!DEEPSEEK.equals(selected) && (find(models, selected) == null
-                || !account.preferenceSession().equals(string(saved, "sessionTag")))) selected = DEEPSEEK;
+        if (!DEEPSEEK.equals(selected)
+                && (find(models, selected) == null
+                        || !account.preferenceSession().equals(string(saved, "sessionTag"))))
+            selected = DEEPSEEK;
         JsonObject stored = object(saved, "efforts");
         JsonObject efforts = new JsonObject();
         String ds = string(stored, DEEPSEEK);
@@ -55,8 +74,11 @@ final class WzOwnerModels {
             String id = string(model, "id");
             var levels = levels(model);
             String effort = string(stored, id);
-            efforts.addProperty(id, levels.contains(effort) ? effort
-                    : levels.contains("medium") ? "medium" : levels.get(0));
+            efforts.addProperty(
+                    id,
+                    levels.contains(effort)
+                            ? effort
+                            : levels.contains("medium") ? "medium" : levels.get(0));
         }
         String effort = string(efforts, selected);
         view.addProperty("connected", account.connected());
@@ -71,7 +93,8 @@ final class WzOwnerModels {
         if (!body.keySet().stream().allMatch(k -> k.equals("model") || k.equals("effort")))
             return error("模型设置参数无效");
         String model = string(body, "model");
-        JsonObject row = directory.read(owner, WzDirectory.MODEL_PREFERENCES).get(4, TimeUnit.SECONDS);
+        JsonObject row =
+                directory.read(owner, WzDirectory.MODEL_PREFERENCES).get(4, TimeUnit.SECONDS);
         JsonObject saved = object(row, "value").deepCopy();
         String sessionTag = account.preferenceSession();
         JsonObject option = find(catalog(), model);
@@ -87,8 +110,11 @@ final class WzOwnerModels {
         if (DEEPSEEK.equals(model)) saved.remove("sessionTag");
         else saved.addProperty("sessionTag", sessionTag);
         saved.remove("projectTerraSelected");
+        saved.remove("selectedManagedModel");
         saved.addProperty("model", model);
-        directory.saveModelPreferences(owner, saved, number(row, "revision")).get(4, TimeUnit.SECONDS);
+        directory
+                .saveModelPreferences(owner, saved, number(row, "revision"))
+                .get(4, TimeUnit.SECONDS);
         var result = new JsonObject();
         result.add("modelPicker", viewFrom(saved, global));
         return result;
@@ -102,16 +128,22 @@ final class WzOwnerModels {
         String model = selection.substring(0, slash);
         String effort = selection.substring(slash + 1);
         if (DEEPSEEK.equals(model) && DS_LEVELS.contains(effort) && !"inherit".equals(effort))
-            return new Turn(model, effort, 0);
+            return new Turn(Kind.DEEPSEEK, model, effort, 0);
         long session = account.sessionGeneration();
         JsonObject option = find(catalog(), model);
         if (option == null || !levels(option).contains(effort))
             throw new WenzhouChat.Notice("该模型或思考强度当前不可用，请重新选择");
-        return new Turn(model, effort, session);
+        return new Turn(Kind.CHATGPT_PLAN, model, effort, session);
     }
 
     private JsonArray catalog() {
-        return account.connected() ? account.models() : new JsonArray();
+        if (!account.connected()) return new JsonArray();
+        var list = new JsonArray();
+        for (var entry : account.models()) {
+            var id = string(entry.getAsJsonObject(), "id");
+            if (!WzProjectModels.managed(id)) list.add(entry);
+        }
+        return list;
     }
 
     private static JsonObject find(JsonArray models, String id) {

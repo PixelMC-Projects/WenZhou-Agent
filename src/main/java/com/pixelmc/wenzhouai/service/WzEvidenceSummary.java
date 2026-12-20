@@ -24,6 +24,12 @@ record WzEvidenceSummary(String outcome, String detail) {
                 return new WzEvidenceSummary(
                         status.equals("mod_not_installed") ? "未安装" : "未取得结果",
                         string(result, "message"));
+            if (kind.equals("player_loadout"))
+                return new WzEvidenceSummary(
+                        "已查阅",
+                        flag(result, "truncated")
+                                ? "本人配装 · 内容已截断"
+                                : flag(result, "partial") ? "本人配装 · 部分不可用" : "本人当前配装");
             if (kind.equals("event_outputs")) {
                 var coverage = object(result, "coverage");
                 return new WzEvidenceSummary(

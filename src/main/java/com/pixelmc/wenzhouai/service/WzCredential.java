@@ -34,7 +34,13 @@ final class WzCredential {
     }
 
     synchronized void set(String value) {
+        set(value, null);
+    }
+
+    // Keep service settings and the optional key change in one atomic replacement.
+    synchronized void set(String value, JsonObject settings) {
         JsonObject next = new JsonObject();
+        if (settings != null) next.add("settings", settings.deepCopy());
         next.addProperty("updatedAt", System.currentTimeMillis());
         if (!value.isEmpty()) {
             byte[] nonce = new byte[12];

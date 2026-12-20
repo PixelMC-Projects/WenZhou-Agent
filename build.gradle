@@ -45,3 +45,20 @@ tasks.named('jar', Jar) {
     }
     finalizedBy 'reobfJar'
 }
+
+// Exercise provider and gameplay contracts in an isolated JVM, without starting Minecraft.
+sourceSets {
+    wenzhouChecks {
+        compileClasspath = sourceSets.main.output + sourceSets.main.compileClasspath
+        runtimeClasspath = output + compileClasspath
+    }
+}
+tasks.register('wenzhouTest', JavaExec) {
+    dependsOn wenzhouChecksClasses
+    classpath = sourceSets.wenzhouChecks.runtimeClasspath
+    mainClass = 'com.pixelmc.wenzhouai.service.WenzhouChecks'
+    workingDir temporaryDir
+    environment 'WENZHOU_CHATGPT_STORAGE_KEY', ''
+    if (project.hasProperty('wenzhouTestGameDir')) args file(project.property('wenzhouTestGameDir')).absolutePath
+}
+tasks.named('check').configure { dependsOn 'wenzhouTest' }

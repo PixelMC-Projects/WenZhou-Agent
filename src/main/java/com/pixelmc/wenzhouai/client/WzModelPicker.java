@@ -16,6 +16,8 @@ import java.util.regex.Pattern;
 final class WzModelPicker {
     static final String TRIGGER = "wz-model";
     static final String DEEPSEEK = "deepseek";
+    static final String GEMINI = "gemini-api";
+    static final String GEMINI_LABEL = "Gemini Helium";
     static final String TERRA = "terra-api";
     static final String TERRA_LABEL = "GPT-6.1 Terra";
     private static final String MODEL_ROW = "wz-model-choice-";
@@ -23,19 +25,28 @@ final class WzModelPicker {
     private static final float MENU_WIDTH = 234, ROW_HEIGHT = 31, TRIGGER_HEIGHT = 30;
     private static final int VISIBLE_MODELS = 7;
     private static final Pattern MODEL_ID = Pattern.compile("[A-Za-z0-9._-]{1,96}");
-    private static final List<String> CHATGPT_EFFORTS = List.of("low", "medium", "high", "xhigh", "max");
-    private static final Option DEFAULT_MODEL = new Option(DEEPSEEK, "DeepSeek",
-            List.of("inherit", "off", "low", "high", "max"));
+    private static final List<String> CHATGPT_EFFORTS =
+            List.of("low", "medium", "high", "xhigh", "max");
+    private static final Option DEFAULT_MODEL =
+            new Option(DEEPSEEK, "DeepSeek", List.of("inherit", "off", "low", "high", "max"));
 
     record Option(String id, String label, List<String> efforts) {}
 
-    record State(boolean connected, boolean managedOnly, List<Option> options, Option selected,
-                 String effort, String effectiveEffort) {
+    record State(
+            boolean connected,
+            boolean managedOnly,
+            List<Option> options,
+            Option selected,
+            String effort,
+            String effectiveEffort) {
         static State from(JsonObject value) {
             if (value == null) return null;
             boolean connected = WzConversation.flag(value, "connected");
             boolean managedOnly = WzConversation.flag(value, "managedOnly");
-            Option deepSeek = managedOnly ? new Option(DEEPSEEK, DEFAULT_MODEL.label(), List.of()) : DEFAULT_MODEL;
+            Option deepSeek =
+                    managedOnly
+                            ? new Option(DEEPSEEK, DEFAULT_MODEL.label(), List.of())
+                            : DEFAULT_MODEL;
             Map<String, Option> options = new LinkedHashMap<>();
             options.put(DEEPSEEK, deepSeek);
             for (JsonElement entry : WzConversation.array(value, "models")) {
@@ -47,42 +58,89 @@ final class WzModelPicker {
                     options.put(id, new Option(id, TERRA_LABEL, List.of()));
                     continue;
                 }
+                if (GEMINI.equals(id)) {
+                    options.put(
+                            id,
+                            new Option(
+                                    id,
+                                    row.has("enabled") && !WzConversation.flag(row, "enabled")
+                                            ? GEMINI_LABEL + " · 已停用"
+                                            : GEMINI_LABEL,
+                                    List.of()));
+                    continue;
+                }
                 if (managedOnly || !connected) continue;
                 String label = WzConversation.str(row, "label").replaceAll("\\s+", " ").strip();
                 List<String> efforts = new ArrayList<>();
                 for (JsonElement element : WzConversation.array(row, "efforts")) {
-                    if (!element.isJsonPrimitive() || !element.getAsJsonPrimitive().isString()) continue;
+                    if (!element.isJsonPrimitive() || !element.getAsJsonPrimitive().isString())
+                        continue;
                     String effort = element.getAsString();
-                    if (CHATGPT_EFFORTS.contains(effort) && !efforts.contains(effort)) efforts.add(effort);
+                    if (CHATGPT_EFFORTS.contains(effort) && !efforts.contains(effort))
+                        efforts.add(effort);
                 }
                 options.put(id, new Option(id, label.isBlank() ? id : label, List.copyOf(efforts)));
             }
             if (options.containsKey(TERRA)) {
-                options.replaceAll((id, option) -> !TERRA.equals(id) && TERRA_LABEL.equals(option.label())
-                        ? new Option(id, TERRA_LABEL + "（套餐）", option.efforts()) : option);
+                options.replaceAll(
+                        (id, option) ->
+                                !TERRA.equals(id) && TERRA_LABEL.equals(option.label())
+                                        ? new Option(id, TERRA_LABEL + "（套餐）", option.efforts())
+                                        : option);
             }
 
             String modelId = WzConversation.str(value, "model");
             Option model = options.getOrDefault(modelId, deepSeek);
             String effort = WzConversation.str(WzConversation.obj(value, "efforts"), model.id());
             if (!model.efforts().contains(effort))
-                effort = model.efforts().isEmpty() ? "auto"
-                        : model.efforts().contains("medium") ? "medium" : model.efforts().get(0);
+                effort =
+                        model.efforts().isEmpty()
+                                ? "auto"
+                                : model.efforts().contains("medium")
+                                        ? "medium"
+                                        : model.efforts().get(0);
             String effective = WzConversation.str(value, "effectiveEffort");
-            if (!model.id().equals(modelId) || !model.efforts().contains(effective) || effective.equals("inherit"))
+            if (!model.id().equals(modelId)
+                    || !model.efforts().contains(effective)
+                    || effective.equals("inherit"))
                 effective = effort.equals("inherit") ? "low" : effort;
-            return new State(connected, managedOnly, List.copyOf(options.values()), model, effort, effective);
+            return new State(
+                    connected,
+                    managedOnly,
+                    List.copyOf(options.values()),
+                    model,
+                    effort,
+                    effective);
         }
 
-        boolean terra() { return TERRA.equals(selected.id()); }
-        boolean chatGpt() { return !DEEPSEEK.equals(selected.id()) && !terra(); }
-        boolean showEffort() { return !managedOnly && !terra(); }
+        boolean terra() {
+            return TERRA.equals(selected.id());
+        }
 
-        String snapshot() { return showEffort() ? selected.id() + "/" + effectiveEffort : selected.id(); }
+        boolean gemini() {
+            return GEMINI.equals(selected.id());
+        }
+
+        boolean chatGpt() {
+            return connected
+                    && !managedOnly
+                    && !DEEPSEEK.equals(selected.id())
+                    && !terra()
+                    && !gemini();
+        }
+
+        boolean showEffort() {
+            return !managedOnly && !terra() && !gemini();
+        }
+
+        String snapshot() {
+            return showEffort() ? selected.id() + "/" + effectiveEffort : selected.id();
+        }
 
         boolean accepts(String id, String effort) {
             for (Option option : options)
-                if (option.id().equals(id)) return effort == null || option.efforts().contains(effort);
+                if (option.id().equals(id))
+                    return effort == null || option.efforts().contains(effort);
             return false;
         }
     }
@@ -105,7 +163,9 @@ final class WzModelPicker {
         this.conversation = conversation;
     }
 
-    boolean open() { return open; }
+    boolean open() {
+        return open;
+    }
 
     void close() {
         open = false;
@@ -113,12 +173,17 @@ final class WzModelPicker {
     }
 
     boolean focused(String id) {
-        return id != null && (id.equals(TRIGGER) || id.startsWith(MODEL_ROW) || id.startsWith(EFFORT_ROW));
+        return id != null
+                && (id.equals(TRIGGER) || id.startsWith(MODEL_ROW) || id.startsWith(EFFORT_ROW));
     }
 
-    boolean containsMenu(float x, float y) { return open && menu.contains(x, y); }
+    boolean containsMenu(float x, float y) {
+        return open && menu.contains(x, y);
+    }
 
-    boolean contains(float x, float y) { return trigger.contains(x, y) || containsMenu(x, y); }
+    boolean contains(float x, float y) {
+        return trigger.contains(x, y) || containsMenu(x, y);
+    }
 
     boolean actionable(float x, float y) {
         return activeRows.stream().anyMatch(bounds -> bounds.contains(x, y));
@@ -126,12 +191,27 @@ final class WzModelPicker {
 
     float triggerWidth(HubDraw draw, State state) {
         return Math.min(144, draw.textWidth(state.selected().label(), 12, false))
-                + (state.showEffort() ? draw.textWidth(effortLabel(state.effectiveEffort()), 12, false) + 14 : 0) + 27;
+                + (state.showEffort()
+                        ? draw.textWidth(effortLabel(state.effectiveEffort()), 12, false) + 14
+                        : 0)
+                + 27;
     }
 
-    void drawTrigger(HubDraw draw, WzReferenceTools.Hits hits, State state, float x, float mid, float width,
-                     float mx, float my, String focus, int ink, int muted, int rule,
-                     boolean enabled, Runnable toggle) {
+    void drawTrigger(
+            HubDraw draw,
+            WzReferenceTools.Hits hits,
+            State state,
+            float x,
+            float mid,
+            float width,
+            float mx,
+            float my,
+            String focus,
+            int ink,
+            int muted,
+            int rule,
+            boolean enabled,
+            Runnable toggle) {
         float y = mid - TRIGGER_HEIGHT / 2;
         trigger = new Bounds(x, y, width, TRIGGER_HEIGHT);
         boolean hovered = enabled && (trigger.contains(mx, my) || TRIGGER.equals(focus));
@@ -148,7 +228,13 @@ final class WzModelPicker {
             draw.text(effort, effortX, mid + 4, 12, color, false);
             label += " · 思考强度：" + effort;
         }
-        draw.text(ellipsize(draw, state.selected().label(), 12, textWidth), x + 8, mid + 4, 12, color, false);
+        draw.text(
+                ellipsize(draw, state.selected().label(), 12, textWidth),
+                x + 8,
+                mid + 4,
+                12,
+                color,
+                false);
         WzGlyph.draw(draw, "down", x + width - 19, mid - 6.5f, 13, color);
         if (enabled || open) hits.add(TRIGGER, label, x, y, width, TRIGGER_HEIGHT, toggle);
     }
@@ -164,18 +250,33 @@ final class WzModelPicker {
         }
     }
 
-    void drawMenu(HubDraw draw, WzReferenceTools.Hits hits, State state, float mx, float my, String focus,
-                  int ink, int muted, int blue, int rule, int paper) {
+    void drawMenu(
+            HubDraw draw,
+            WzReferenceTools.Hits hits,
+            State state,
+            float mx,
+            float my,
+            String focus,
+            int ink,
+            int muted,
+            int blue,
+            int rule,
+            int paper) {
         if (!open) return;
         activeRows.clear();
         int models = state.options().size();
         int visible = Math.min(models, VISIBLE_MODELS);
         firstModel = Math.min(firstModel, models - visible);
         boolean showLocked = !state.connected() && !state.managedOnly();
-        boolean showTerraNotice = state.accepts(TERRA, null);
+        boolean terra = state.accepts(TERRA, null);
+        boolean gemini = state.accepts(GEMINI, null);
         float lockedHeight = showLocked ? 53 : 0;
-        float h = 33 + visible * ROW_HEIGHT + lockedHeight
-                + (state.showEffort() ? 45 : 0) + (showTerraNotice ? 54 : 0);
+        float h =
+                33
+                        + visible * ROW_HEIGHT
+                        + lockedHeight
+                        + (state.showEffort() ? 45 : 0)
+                        + (terra || gemini ? 54 : 0);
         float x = trigger.x + trigger.w - MENU_WIDTH;
         float y = trigger.y - h - 10;
         if (y < 63 && trigger.y + trigger.h + h + 10 < 846) y = trigger.y + trigger.h + 10;
@@ -197,16 +298,29 @@ final class WzModelPicker {
             Bounds row = new Bounds(x + 6, rowY, MENU_WIDTH - 12, ROW_HEIGHT - 1);
             if (id.equals(focus) || enabled && row.contains(mx, my))
                 draw.roundRect(row.x, row.y, row.w, row.h, 7, alpha(blue, .1f));
-            draw.text(ellipsize(draw, option.label(), 13, row.w - 32),
-                    row.x + 7, row.y + 20, 13, selected ? blue : ink, false);
+            draw.text(
+                    ellipsize(draw, option.label(), 13, row.w - 32),
+                    row.x + 7,
+                    row.y + 20,
+                    13,
+                    selected ? blue : ink,
+                    false);
             if (selected) WzGlyph.draw(draw, "check", row.x + row.w - 24, row.y + 7, 16, blue);
-            if (enabled) option(hits, id, option.label(), row, () -> {
-                if (state.managedOnly() || TERRA.equals(option.id())) {
-                    close();
-                    host.wenzhouFocus(TRIGGER);
-                }
-                conversation.setModel(option.id(), null, host::feedbackError);
-            });
+            if (enabled)
+                option(
+                        hits,
+                        id,
+                        option.label(),
+                        row,
+                        () -> {
+                            if (state.managedOnly()
+                                    || TERRA.equals(option.id())
+                                    || GEMINI.equals(option.id())) {
+                                close();
+                                host.wenzhouFocus(TRIGGER);
+                            }
+                            conversation.setModel(option.id(), null, host::feedbackError);
+                        });
         }
         if (models > visible) {
             float trackHeight = visible * ROW_HEIGHT;
@@ -220,17 +334,32 @@ final class WzModelPicker {
             draw.text("在 Manager 登录 ChatGPT 后可用", x + 13, rowY + 42, 11, muted, false);
             rowY += lockedHeight;
         }
-        if (showTerraNotice) {
+        if (terra || gemini) {
             draw.rect(x + 9, rowY + 1, MENU_WIDTH - 18, 1, rule);
-            draw.text("Terra 由 OpenAI 处理问题、相关前文", x + 13, rowY + 16, 11, muted, false);
-            draw.text("和回答所需的游戏查询资料。", x + 13, rowY + 31, 11, muted, false);
-            draw.text("项目余额不可用时改用 DeepSeek。", x + 13, rowY + 46, 11, muted, false);
+            draw.text(
+                    terra && gemini
+                            ? "Terra 由 OpenAI、Gemini 由 Google"
+                            : gemini ? "Gemini 由 Google" : "Terra 由 OpenAI",
+                    x + 13,
+                    rowY + 16,
+                    11,
+                    muted,
+                    false);
+            draw.text("处理问题、前文与所需的游戏资料。", x + 13, rowY + 31, 11, muted, false);
+            draw.text(
+                    gemini ? "Gemini 额度用完后需手动切换。" : "项目余额不可用时改用 DeepSeek。",
+                    x + 13,
+                    rowY + 46,
+                    11,
+                    muted,
+                    false);
             rowY += 54;
         }
         if (!state.showEffort()) return;
         draw.rect(x + 9, rowY + 1, MENU_WIDTH - 18, 1, rule);
         draw.text("思考强度", x + 13, rowY + 17, 11, muted, false);
-        if (state.selected().efforts().isEmpty()) draw.text("自动", x + 13, rowY + 37, 12, muted, false);
+        if (state.selected().efforts().isEmpty())
+            draw.text("自动", x + 13, rowY + 37, 12, muted, false);
         float effortX = x + 10;
         for (String effort : state.selected().efforts()) {
             String id = EFFORT_ROW + effort;
@@ -240,18 +369,31 @@ final class WzModelPicker {
             boolean selected = state.effort().equals(effort);
             if (selected || id.equals(focus) || enabled && row.contains(mx, my))
                 draw.roundRect(row.x, row.y, row.w, row.h, 6, alpha(blue, selected ? .15f : .09f));
-            draw.text(label, effortX + (width - draw.textWidth(label, 12, false)) / 2,
-                    row.y + 16, 12, selected ? blue : ink, false);
-            if (enabled) option(hits, id, label, row, () -> {
-                close();
-                host.wenzhouFocus(TRIGGER);
-                conversation.setModel(state.selected().id(), effort, host::feedbackError);
-            });
+            draw.text(
+                    label,
+                    effortX + (width - draw.textWidth(label, 12, false)) / 2,
+                    row.y + 16,
+                    12,
+                    selected ? blue : ink,
+                    false);
+            if (enabled)
+                option(
+                        hits,
+                        id,
+                        label,
+                        row,
+                        () -> {
+                            close();
+                            host.wenzhouFocus(TRIGGER);
+                            conversation.setModel(
+                                    state.selected().id(), effort, host::feedbackError);
+                        });
             effortX += width + 3;
         }
     }
 
-    private void option(WzReferenceTools.Hits hits, String id, String label, Bounds row, Runnable action) {
+    private void option(
+            WzReferenceTools.Hits hits, String id, String label, Bounds row, Runnable action) {
         activeRows.add(row);
         hits.add(id, label, row.x, row.y, row.w, row.h, action);
     }
@@ -265,11 +407,12 @@ final class WzModelPicker {
 
     boolean key(int key, String focused, State state) {
         if (!open || !focused(focused)) return false;
-        int direction = switch (key) {
-            case GLFW.GLFW_KEY_LEFT, GLFW.GLFW_KEY_UP -> -1;
-            case GLFW.GLFW_KEY_RIGHT, GLFW.GLFW_KEY_DOWN -> 1;
-            default -> 0;
-        };
+        int direction =
+                switch (key) {
+                    case GLFW.GLFW_KEY_LEFT, GLFW.GLFW_KEY_UP -> -1;
+                    case GLFW.GLFW_KEY_RIGHT, GLFW.GLFW_KEY_DOWN -> 1;
+                    default -> 0;
+                };
         if (direction == 0 && key != GLFW.GLFW_KEY_HOME && key != GLFW.GLFW_KEY_END) return false;
         int models = state.options().size();
         List<String> efforts = state.selected().efforts();
@@ -279,11 +422,12 @@ final class WzModelPicker {
             if ((MODEL_ROW + state.options().get(i).id()).equals(focused)) current = i;
         for (int i = 0; i < efforts.size(); i++)
             if ((EFFORT_ROW + efforts.get(i)).equals(focused)) current = models + i;
-        int index = switch (key) {
-            case GLFW.GLFW_KEY_HOME -> 0;
-            case GLFW.GLFW_KEY_END -> count - 1;
-            default -> current < 0 ? 0 : Math.floorMod(current + direction, count);
-        };
+        int index =
+                switch (key) {
+                    case GLFW.GLFW_KEY_HOME -> 0;
+                    case GLFW.GLFW_KEY_END -> count - 1;
+                    default -> current < 0 ? 0 : Math.floorMod(current + direction, count);
+                };
         if (index < models) focusOption(state, index);
         else host.wenzhouFocus(EFFORT_ROW + efforts.get(index - models));
         return true;

@@ -18,6 +18,16 @@ import java.util.Map;
 import java.util.UUID;
 
 final class WzHistory {
+    static final String PRIVATE_TITLE = "个人玩法咨询";
+
+    static boolean personal(JsonObject turn) {
+        return flag(turn, "personalGameplayRead") || flag(turn, "personalFoodRead");
+    }
+
+    static String turnTitle(JsonObject turn) {
+        return personal(turn) ? PRIVATE_TITLE : title(string(turn, "question"));
+    }
+
     private static final long RETENTION = Duration.ofDays(30).toMillis();
     private final Path directory;
     private final boolean readOnly;
@@ -87,8 +97,7 @@ final class WzHistory {
                 } else all.remove(id);
             } else if (number(thread, "titleSince") <= cutoff) {
                 thread.remove("titleSince");
-                thread.addProperty(
-                        "title", title(string(retained.get(0).getAsJsonObject(), "question")));
+                thread.addProperty("title", turnTitle(retained.get(0).getAsJsonObject()));
             }
         }
         if (changed && !readOnly) save(player, all);
@@ -135,7 +144,7 @@ final class WzHistory {
         JsonObject thread = object(all, id);
         if (!flag(thread, "removed")) return false;
         JsonArray turns = thread.getAsJsonArray("messages");
-        if (turns.isEmpty()) thread.addProperty("title", title(string(turn, "question")));
+        if (turns.isEmpty()) thread.addProperty("title", turnTitle(turn));
         turns.add(turn);
         thread.addProperty("updatedAt", number(turn, "createdAt"));
         return true;
@@ -284,6 +293,7 @@ final class WzHistory {
     }
 
     static String visibleTitle(JsonObject thread, JsonObject firstVisible, long since) {
+        if (personal(firstVisible)) return PRIVATE_TITLE;
         if (hasGeneratedTitle(thread) && number(thread, "titleSince") >= since)
             return string(thread, "title");
         return title(string(firstVisible, "question"));

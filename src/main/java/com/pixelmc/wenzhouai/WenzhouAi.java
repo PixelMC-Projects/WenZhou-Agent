@@ -4,6 +4,7 @@ import com.google.gson.JsonParser;
 import com.mojang.logging.LogUtils;
 import com.pixelmc.wenzhouai.manager.WzAdminBackend;
 import com.pixelmc.wenzhouai.manager.WzAdminServer;
+import com.pixelmc.wenzhouai.loadout.WzLoadoutReader;
 import com.pixelmc.wenzhouai.manager.WzManagerStorage;
 import com.pixelmc.wenzhouai.network.WzNetwork;
 import com.pixelmc.wenzhouai.service.WzService;
@@ -36,16 +37,21 @@ public final class WenzhouAi {
                             .getVersion()
                             .toString();
             WzManagerStorage.register(version);
-            ManagerBridgeApi.onCallback("wenzhouai", (operation, json) -> {
-                if ("accessChanged".equals(operation)) {
-                    var input = JsonParser.parseString(json).getAsJsonObject();
-                    WzService.invalidate(UUID.fromString(input.get("player").getAsString()));
-                } else if ("quotaChanged".equals(operation)) {
-                    var input = JsonParser.parseString(json).getAsJsonObject();
-                    WzService.quotaChanged(input.has("player") && !input.get("player").isJsonNull()
-                            ? UUID.fromString(input.get("player").getAsString()) : null);
-                }
-            });
+            ManagerBridgeApi.onCallback(
+                    "wenzhouai",
+                    (operation, json) -> {
+                        if ("accessChanged".equals(operation)) {
+                            var input = JsonParser.parseString(json).getAsJsonObject();
+                            WzService.invalidate(
+                                    UUID.fromString(input.get("player").getAsString()));
+                        } else if ("quotaChanged".equals(operation)) {
+                            var input = JsonParser.parseString(json).getAsJsonObject();
+                            WzService.quotaChanged(
+                                    input.has("player") && !input.get("player").isJsonNull()
+                                            ? UUID.fromString(input.get("player").getAsString())
+                                            : null);
+                        }
+                    });
         }
         WzNetwork.register();
         MinecraftForge.EVENT_BUS.addListener(this::start);
@@ -55,7 +61,7 @@ public final class WenzhouAi {
 
     private void start(ServerStartedEvent event) {
         var server = event.getServer();
-        WenzhouReadTools.refreshRecipeIndex(server);
+        refresh(server);
         WzService.start(server);
         if (server.isDedicatedServer()) {
             try {
@@ -63,10 +69,11 @@ public final class WenzhouAi {
                         WzAdminServer.start(
                                 FMLPaths.CONFIGDIR.get(),
                                 new WzAdminBackend(
-                                        server.getWorldPath(LevelResource.ROOT)
-                                                .resolve("wenzhouai/admin-audit.jsonl"),
-                                        WzManagerStorage.DIRECTORY,
-                                        WzService.adminData())::request);
+                                                server.getWorldPath(LevelResource.ROOT)
+                                                        .resolve("wenzhouai/admin-audit.jsonl"),
+                                                WzManagerStorage.DIRECTORY,
+                                                WzService.adminData())
+                                        ::request);
                 WzService.bindOwner(admin.ownerPlayerUuid());
             } catch (IOException | RuntimeException unavailable) {
                 LogUtils.getLogger()
@@ -76,12 +83,19 @@ public final class WenzhouAi {
         }
     }
 
+    private static void refresh(net.minecraft.server.MinecraftServer server) {
+        WenzhouReadTools.refreshRecipeIndex(server);
+        if (!server.isDedicatedServer()
+                && !server.isPublished()
+                && Boolean.getBoolean("pixelmc.hub.wenzhouTrial")) WzLoadoutReader.reload();
+    }
+
     private void datapackSync(OnDatapackSyncEvent event) {
-        if (event.getPlayer() == null)
-            WenzhouReadTools.refreshRecipeIndex(event.getPlayerList().getServer());
+        if (event.getPlayer() == null) refresh(event.getPlayerList().getServer());
     }
 
     private void stop(ServerStoppingEvent event) {
+        WzLoadoutReader.stop();
         WenzhouReadTools.clearRecipeIndex();
         if (admin != null) {
             admin.close();

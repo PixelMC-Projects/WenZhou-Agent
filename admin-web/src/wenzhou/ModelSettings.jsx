@@ -1,14 +1,16 @@
 import React, {useEffect, useState} from 'react';
 import {Confirm, ErrorNotice, Select, Switch} from '@manager-console/titles/ui.jsx';
 import {AmountInput, inputAmount, parseAmount} from './Quota.jsx';
+import {GeminiFields, useGeminiSettings} from './Gemini.jsx';
 import {TerraModelFields, TerraQuotaFields, useTerraSettings} from './Terra.jsx';
 
 const efforts = [
   {value:'off',label:'关闭'}, {value:'low',label:'低'}, {value:'high',label:'高'}, {value:'max',label:'最高'},
 ];
 
-export default function ModelSettings({hidden, preview=false, online, credential, updatedAt, effort,
+export default function ModelSettings({hidden, preview=false, online, gemini, onGemini, credential, updatedAt, effort,
   enabled, limit, resetRevision, onEffort, onCredential, onQuota, onReset, onDirty, toast, terraApi, terraRevision, onPreviewBillingHold}) {
+  const helium = useGeminiSettings(gemini, onGemini);
   const terra = useTerraSettings(terraApi, terraRevision);
   const [effortDraft,setEffort]=useState(null);
   const [enabledDraft,setEnabled]=useState(null);
@@ -24,16 +26,17 @@ export default function ModelSettings({hidden, preview=false, online, credential
   const amount=parseAmount(amountText);
   const changedQuota=on!==enabled || (amountDraft!==null && amount!==limit);
   const changedLive=remove || Boolean(key) || level!==effort;
-  const dirty=changedLive || changedQuota || terra.dirty;
+  const dirty=changedLive || changedQuota || terra.dirty || helium.dirty;
   const ready=!busy && dirty && (!changedLive || online) && (!key || key.trim()) && (!changedQuota || amount!==null)
-    && (!terra.dirty || terra.ready);
+    && (!terra.dirty || terra.ready) && (!helium.dirty || (online && helium.ready));
   useEffect(()=>{ onDirty(dirty); return ()=>onDirty(false); },[dirty,onDirty]);
-  useEffect(()=>{ if (confirm==='remove' && terra.conflict) setConfirm(''); },[confirm,terra.conflict]);
+  useEffect(()=>{ if (confirm==='remove' && (terra.conflict || helium.conflict)) setConfirm(''); },[confirm,terra.conflict,helium.conflict]);
 
   async function save() {
     setBusy(true); setError(''); setConfirm('');
     try {
       if (terra.dirty && !await terra.save()) return;
+      if (helium.dirty) await helium.save();
       if (level!==effort) { await onEffort(level); setEffort(null); }
       if (changedQuota) { await onQuota({quotaEnabled:on,weeklyQuotaNanoYuan:amount}); setEnabled(null); setAmount(null); }
       if (key || remove) { await onCredential(remove ? null : key.trim()); setKey(''); setRemove(false); }
@@ -62,6 +65,7 @@ export default function ModelSettings({hidden, preview=false, online, credential
       <p className="muted">{preview?'本地演示只记配置状态，不保存密钥原文或调用 API。请使用测试值。':'密钥由服务器保存。管理页只显示配置状态与修改时间。'}</p>
       {credential?.configured && <button className="button quiet" disabled={busy || !online} onClick={()=>{setRemove(!remove);setKey('');}}>{remove?'撤销移除':'移除密钥'}</button>}
     </section>
+    <GeminiFields settings={helium} disabled={busy || !online}/>
     <TerraModelFields settings={terra} disabled={busy} preview={preview} onPreviewBillingHold={onPreviewBillingHold} toast={toast}/>
     <section className="settings-section">
       <div className="settings-section-heading"><h2>使用限额</h2></div>
@@ -74,12 +78,13 @@ export default function ModelSettings({hidden, preview=false, online, credential
       <TerraQuotaFields settings={terra} disabled={busy}/>
     </section>
     <div className="settings-save"><span>{dirty?'有未保存的修改':'当前设置已保存'}</span>
-      <button className="button primary" disabled={!ready} onClick={()=>remove || terra.remove ? setConfirm('remove') : save()}>保存设置</button></div>
+      <button className="button primary" disabled={!ready} onClick={()=>remove || terra.remove || helium.remove ? setConfirm('remove') : save()}>保存设置</button></div>
     {confirm==='reset' && <Confirm title="重置所有 DeepSeek 玩家额度？" subtitle="问舟AI" label="确认重置" confirm={reset} cancel={()=>setConfirm('')} busy={busy}>
       所有玩家本期的 DeepSeek 已用额度将清零，从当前分钟重新计算七天。累计消耗和个人限额设置保留。
     </Confirm>}
-    {confirm==='remove' && <Confirm title={terra.remove && !remove ? '移除 OpenAI 项目 API Key 并保存设置？' : '移除 API Key 并保存设置？'}
+    {confirm==='remove' && <Confirm title={terra.remove && !remove && !helium.remove ? '移除 OpenAI 项目 API Key 并保存设置？' : '移除 API Key 并保存设置？'}
       subtitle="问舟AI" label="确认保存" danger confirm={()=>{if (ready) save();}} cancel={()=>setConfirm('')} busy={busy}>
+      {helium.remove && <p>移除 Gemini 密钥后，Gemini 服务将停用。</p>}
       {remove && <p>移除 DeepSeek 密钥后，问舟将无法使用该密钥发起请求。</p>}
       {terra.remove && <p>{terra.credential?.hasExternal
         ? '移除网页密钥后，Manager 将读取环境配置中的 OpenAI 密钥。'

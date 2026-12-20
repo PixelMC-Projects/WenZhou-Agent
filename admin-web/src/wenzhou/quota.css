@@ -23,3 +23,5 @@
   .wza-module .content-area:has(.wza-players) { overflow-x:auto; }
   .wza-module .content-area:has(.wza-players)>.table-heading,.wza-module .content-area:has(.wza-players)>.scrolling-rows { min-width:540px; }
 }
+.wza-module .wza-gemini-settings .custom-select { flex:none; width:min(180px,48%); }
+.wza-module .wza-gemini-settings .wza-quota-controls { flex-wrap:wrap; justify-content:flex-start; gap:12px 32px; margin:20px 0 8px; }

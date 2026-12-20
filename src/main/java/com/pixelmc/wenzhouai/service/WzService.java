@@ -110,6 +110,7 @@ public final class WzService {
         if (current != null) {
             current.cancel(player, false);
             current.shares.discard(player);
+            current.projects.disconnected(player);
         }
     }
 
@@ -231,7 +232,25 @@ public final class WzService {
             if (owner == null) throw new IllegalStateException("ChatGPT 登录需要已启用身份验证并配置服主的专用服务器");
             return owner.account.admin(operation, input);
         }
+        if (operation.equals("gemini.configure")) {
+            if (current.gemini == null || !current.server.isDedicatedServer())
+                throw new IllegalStateException("Gemini 设置不可用");
+            current.gemini.configure(input, current.geminiBudget::changeCycle);
+            current.generations
+                    .keySet()
+                    .forEach(
+                            player ->
+                                    WzNetwork.event(
+                                            current.server,
+                                            player,
+                                            current.generation(player),
+                                            event("model.changed", "")));
+            var response = new JsonObject();
+            response.add("gemini", current.geminiStatus());
+            return response;
+        }
         JsonObject result = current.settings.admin(operation, input);
+        if (operation.equals("status")) result.add("gemini", current.geminiStatus());
         if (Set.of("credential.set", "credential.remove").contains(operation))
             current.generations.keySet().forEach(player -> current.cancel(player, true));
         if (operation.equals("reasoning.set") && current.ownerModels != null)
@@ -305,7 +324,7 @@ public final class WzService {
             JsonObject row = new JsonObject();
             row.addProperty("id", running.conversation);
             row.addProperty("playerId", owner.toString());
-            row.addProperty("title", WzHistory.title(running.question));
+            row.addProperty("title", running.title());
             row.addProperty("updated", running.createdAt);
             row.addProperty("updatedAt", running.createdAt);
             row.addProperty("count", 0);
@@ -323,7 +342,7 @@ public final class WzService {
                     player,
                     id,
                     thread,
-                    running == null ? null : running.question,
+                    running == null ? null : running.title(),
                     running == null ? 0 : running.createdAt,
                     running == null ? null : running.receipts(),
                     running != null && running.missing);
@@ -361,6 +380,12 @@ public final class WzService {
         final String question;
         final String requestId;
         final long createdAt;
+        volatile boolean personal;
+
+        String title() {
+            return personal ? WzHistory.PRIVATE_TITLE : WzHistory.title(question);
+        }
+
         volatile boolean missing;
         volatile boolean hidden;
         private final JsonArray receipts = new JsonArray();
@@ -389,7 +414,10 @@ public final class WzService {
 
     private static final class Runtime {
         final MinecraftServer server;
-        final WzSettings settings = new WzSettings(SETTINGS);
+        final WzSettings settings;
+        final WzProjectModels projects;
+        final WzGeminiSettings gemini;
+        final WzGeminiBudget geminiBudget;
         volatile WzOwnerModels ownerModels;
         final WzHistory history;
         final WzPlayerShares shares;
@@ -407,6 +435,20 @@ public final class WzService {
         Runtime(MinecraftServer server) {
             this.server = server;
             Path directory = SETTINGS.getParent();
+            settings =
+                    new WzSettings(
+                            server.isDedicatedServer()
+                                    ? SETTINGS
+                                    : directory.resolve("trial/service.json"));
+            projects = new WzProjectModels(server.isDedicatedServer() ? DIRECTORY : null);
+            gemini = loadGemini(directory);
+            geminiBudget =
+                    new WzGeminiBudget(
+                            directory.resolve(
+                                    server.isDedicatedServer()
+                                            ? "gemini-budget.json"
+                                            : "trial-gemini-budget.json"),
+                            java.time.Clock.systemUTC());
             history =
                     new WzHistory(
                             directory.resolve(
@@ -518,13 +560,49 @@ public final class WzService {
             return server.isDedicatedServer() && server.usesAuthentication();
         }
 
+        private WzGeminiSettings loadGemini(Path directory) {
+            if (!server.isDedicatedServer())
+                return new WzGeminiSettings(
+                        trialEnabled() ? System.getenv("PIXELMC_WENZHOU_TRIAL_GEMINI_KEY") : "");
+            try {
+                return new WzGeminiSettings(directory);
+            } catch (RuntimeException unavailable) {
+                com.mojang.logging.LogUtils.getLogger()
+                        .warn("WenZhou Gemini credentials unavailable");
+                return null;
+            }
+        }
+
+        private JsonObject geminiStatus() {
+            if (gemini == null) return error("Gemini 配置不可用");
+            synchronized (gemini) {
+                var result = gemini.status();
+                try {
+                    result.add("budget", geminiBudget.summary(gemini.config().cycleDay()));
+                } catch (RuntimeException unavailable) {
+                    result.addProperty("budgetError", true);
+                }
+                return result;
+            }
+        }
+
+        private String geminiLevel(boolean capable) {
+            if (!capable) return null;
+            return gemini != null
+                            && (projectAvailableOnServer() || trialEnabled())
+                            && gemini.available()
+                    ? gemini.config().level()
+                    : "";
+        }
+
         private boolean otherServiceReady(UUID player) {
             var models = personal(player);
             return !key().isEmpty() || (models != null && models.account.connected());
         }
 
         private boolean serviceReady(UUID player) {
-            return otherServiceReady(player)
+            return !geminiLevel(true).isEmpty()
+                    || otherServiceReady(player)
                     || projectAvailableOnServer()
                             && flag(WzProjectModels.available(player), "available");
         }
@@ -584,6 +662,7 @@ public final class WzService {
             if (action.equals("share.open")) return shares.open(player, string(body, "id"));
             Access access = access(player);
             check(player, generation);
+            String geminiLevel = geminiLevel(flag(body, "managedModels"));
             if (action.equals("status")) {
                 // Sidebar visibility depends only on this connection's base grant. The rest of
                 // the status (quota, preferences, unread threads) can take several bridge reads.
@@ -602,7 +681,10 @@ public final class WzService {
                                 ? WzProjectModels.available(player)
                                 : new JsonObject();
                 String entryNotice = "";
-                if (access.granted && !flag(terra, "available") && !otherServiceReady(player)) {
+                if (access.granted
+                        && !flag(terra, "available")
+                        && (geminiLevel == null || geminiLevel.isEmpty())
+                        && !otherServiceReady(player)) {
                     entryNotice =
                             WzProjectModels.billingBlocked(terra)
                                     ? "Terra 项目余额不可用，DeepSeek 尚未配置，请联系服主。"
@@ -631,10 +713,9 @@ public final class WzService {
                     status.add("reminders", shares.preferences(player));
                     status.add("unread", history.unread(player));
                     var models = personal(player);
-                    if (models != null || flag(terra, "available"))
-                        status.add(
-                                "modelPicker",
-                                WzProjectModels.view(player, models, settings.reasoning(), terra));
+                    var picker =
+                            projects.view(player, models, settings.reasoning(), terra, geminiLevel);
+                    if (picker.size() > 0) status.add("modelPicker", picker);
                 }
                 if (access.granted && quotaLedger != null)
                     status.add(
@@ -654,7 +735,9 @@ public final class WzService {
                         projectAvailableOnServer()
                                 ? WzProjectModels.available(player)
                                 : new JsonObject();
-                return WzProjectModels.change(player, body, models, settings.reasoning(), terra);
+                body.remove("managedModels");
+                return projects.change(
+                        player, body, models, settings.reasoning(), terra, geminiLevel);
             }
             if (action.equals("introSeen")) {
                 if (!body.entrySet().isEmpty()) return error("引导确认参数无效");
@@ -745,7 +828,7 @@ public final class WzService {
         private JsonObject playerPendingRow(LiveUsage running) {
             JsonObject row = new JsonObject();
             row.addProperty("id", running.conversation);
-            row.addProperty("title", WzHistory.title(running.question));
+            row.addProperty("title", running.title());
             row.addProperty("updatedAt", running.createdAt);
             row.addProperty("count", 0);
             row.addProperty("running", true);
@@ -883,13 +966,15 @@ public final class WzService {
             if (body.has("modelSelection")
                     && !(body.get("modelSelection") instanceof com.google.gson.JsonPrimitive modelId
                             && modelId.isString())) return error("模型选择无效");
+            var geminiConfig = gemini == null ? null : gemini.config();
             WzOwnerModels.Turn selected =
                     WzProjectModels.resolve(
                             player,
                             selection,
                             owner,
                             settings.reasoning(),
-                            projectAvailableOnServer());
+                            projectAvailableOnServer(),
+                            geminiLevel(flag(body, "managedModels")));
             boolean projectUnavailable =
                     selected.deepseek() && WzProjectModels.TERRA.equals(selection);
             if (projectUnavailable)
@@ -923,12 +1008,7 @@ public final class WzService {
             var recent =
                     completedTurns.subList(
                             Math.max(0, completedTurns.size() - 4), completedTurns.size());
-            boolean privateHistory =
-                    recent.stream()
-                            .anyMatch(
-                                    t ->
-                                            flag(t, "personalFoodRead")
-                                                    || flag(t, "personalGameplayRead"));
+            boolean privateHistory = recent.stream().anyMatch(WzHistory::personal);
             for (var turn : recent) {
                 context.add(message("user", string(turn, "question")));
                 context.add(message("assistant", string(turn, "answerText")));
@@ -964,6 +1044,7 @@ public final class WzService {
             if (!requestId.isEmpty() && !requestId.matches("[0-9a-f-]{36}")) return error("请求标识无效");
             LiveUsage session =
                     new LiveUsage(generation, conversation, question, questionTime, requestId);
+            session.personal = privateHistory || !blockEvidence.isEmpty();
             synchronized (history) {
                 check(player, generation);
                 if (!fresh && flag(object(history.load(player), conversation), "removed"))
@@ -984,7 +1065,8 @@ public final class WzService {
                             receipt -> {
                                 if (quotaLedger != null
                                         && receipt.has("nanoYuan")
-                                        && "deepseek".equals(string(receipt, "billing"))) {
+                                        && WzThreadUsage.DEEPSEEK.equals(
+                                                string(receipt, "billing"))) {
                                     try {
                                         JsonObject account =
                                                 quotaLedger.record(player, receivedAt, receipt);
@@ -1105,21 +1187,20 @@ public final class WzService {
                                         };
                                     })
                             : null;
-            var provider =
-                    projectRoute != null
-                            ? projectRoute
-                            : selected.plan()
-                                    ? WzResponses.plan(
-                                            owner.account.httpClient(),
-                                            selected.model(),
-                                            "auto".equals(selected.effort())
-                                                    ? null
-                                                    : selected.effort(),
-                                            () ->
-                                                    owner.account.accessToken(
-                                                            player, selected.session()),
-                                            previews)
-                                    : WenzhouChat.official(apiKey, previews);
+            WenzhouChat.Model provider =
+                    switch (selected.kind()) {
+                        case TERRA_API -> projectRoute;
+                        case GEMINI_API ->
+                                new WzGemini(player, gemini, geminiConfig, geminiBudget, previews);
+                        case CHATGPT_PLAN ->
+                                WzResponses.plan(
+                                        owner.account.httpClient(),
+                                        selected.model(),
+                                        "auto".equals(selected.effort()) ? null : selected.effort(),
+                                        () -> owner.account.accessToken(player, selected.session()),
+                                        previews);
+                        case DEEPSEEK -> WenzhouChat.official(apiKey, previews);
+                    };
             var model =
                     new WenzhouChat.TitledModel(provider, !WzHistory.hasGeneratedTitle(previous));
             WzTurnNotes notes = new WzTurnNotes();
@@ -1250,6 +1331,7 @@ public final class WzService {
                                     else {
                                         rich.collect(mode, kind, target, evidence);
                                         notes.observe(kind, target, evidence);
+                                        if (notes.personalGameplayRead()) session.personal = true;
                                     }
                                     WzEvidenceSummary summary =
                                             blockInput == null
@@ -1374,8 +1456,9 @@ public final class WzService {
                     actual = WzOwnerModels.DEEPSEEK;
                 turn.addProperty("modelSelection", actual);
             }
-            if (notes.personalGameplayRead() || privateHistory || !blockEvidence.isEmpty())
-                turn.addProperty("personalGameplayRead", true);
+            boolean privateTurn =
+                    notes.personalGameplayRead() || privateHistory || !blockEvidence.isEmpty();
+            if (privateTurn) turn.addProperty("personalGameplayRead", true);
             if (completed != null) {
                 if (thinking) {
                     String summary = completed.summary();
@@ -1432,7 +1515,7 @@ public final class WzService {
                     turn.remove("topicPrompt");
                     if (choice != null) turn.add("usageReceipts", usage.receipts.deepCopy());
                     WzHistory.appendRemoved(all, conversation, turn);
-                    if (completed != null)
+                    if (completed != null && !privateTurn)
                         WzHistory.setGeneratedTitle(
                                 object(all, conversation), model.title(), titleSince);
                     history.save(player, all);
@@ -1487,7 +1570,7 @@ public final class WzService {
                     return error("这段会话已移除");
                 if (fresh) {
                     thread.addProperty("id", conversation);
-                    thread.addProperty("title", WzHistory.title(question));
+                    thread.addProperty("title", WzHistory.turnTitle(turn));
                     thread.add("messages", new JsonArray());
                     all.add(conversation, thread);
                 }
@@ -1498,7 +1581,7 @@ public final class WzService {
                 if (!stopped
                         && (turn.has("reply") || turn.has("topicPrompt") || turn.has("itemChoice"))
                         && !requestId.isEmpty()) thread.addProperty("unreadTurn", requestId);
-                if (completed != null)
+                if (completed != null && !privateTurn)
                     WzHistory.setGeneratedTitle(thread, model.title(), titleSince);
                 history.save(player, all);
                 live.remove(player, session);

@@ -1213,7 +1213,12 @@ public final class WzPage implements HubExternalPage {
     }
 
     private void drawChat() {
-        WzUsage usage = usageCache.get(model.turns, model.terraSelected());
+        WzUsage usage =
+                usageCache.get(
+                        model.turns,
+                        model.modelPicker() == null
+                                ? WzModelPicker.DEEPSEEK
+                                : model.modelPicker().selected().id());
         String cost = usage.displayCost();
         var modelState = model.modelPicker();
         boolean showCost = modelState == null || !modelState.chatGpt();
@@ -1741,9 +1746,11 @@ public final class WzPage implements HubExternalPage {
             draw.text("问舟", X + 38, y + 14, 14, blue, true);
             if (shares.page != null)
                 draw.text(
-                        WzModelPicker.TERRA.equals(turn.modelSelection)
-                                ? WzModelPicker.TERRA_LABEL
-                                : turn.modelSelection,
+                        switch (turn.modelSelection) {
+                            case WzModelPicker.TERRA -> WzModelPicker.TERRA_LABEL;
+                            case WzModelPicker.GEMINI -> WzModelPicker.GEMINI_LABEL;
+                            default -> turn.modelSelection;
+                        },
                         X + 76,
                         y + 14,
                         12,

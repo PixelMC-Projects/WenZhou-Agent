@@ -38,7 +38,10 @@ final class WzQuotaLedger {
                     UUID owner = UUID.fromString(entry.getKey());
                     long cost = number(entry.getValue().getAsJsonObject(), "nanoYuan");
                     if (cost < 0) throw new IllegalStateException("旧问舟账本金额无效");
-                    if (cost != 0) totals.addProperty(owner.toString(), Math.addExact(number(totals, owner.toString()), cost));
+                    if (cost != 0)
+                        totals.addProperty(
+                                owner.toString(),
+                                Math.addExact(number(totals, owner.toString()), cost));
                 }
             }
             JsonObject snapshot = new JsonObject();
@@ -49,7 +52,8 @@ final class WzQuotaLedger {
     }
 
     JsonObject record(UUID player, long admittedAt, JsonObject receipt) {
-        if (WzThreadUsage.CHATGPT_PLAN.equals(string(receipt, "billing")) || !receipt.has("nanoYuan")) return null;
+        if (!WzThreadUsage.DEEPSEEK.equals(string(receipt, "billing")) || !receipt.has("nanoYuan"))
+            return null;
         String id = UUID.fromString(receipt.get("id").getAsString()).toString();
         JsonObject charge = new JsonObject();
         charge.addProperty("requestAt", admittedAt);
@@ -70,8 +74,10 @@ final class WzQuotaLedger {
                 write(file, charge);
                 acknowledgeMemory(player, id);
             } catch (IllegalStateException unavailable) {
-                System.getLogger(WzQuotaLedger.class.getName()).log(System.Logger.Level.WARNING,
-                        "WenZhou local quota queue is unavailable; attempting direct database delivery");
+                System.getLogger(WzQuotaLedger.class.getName())
+                        .log(
+                                System.Logger.Level.WARNING,
+                                "WenZhou local quota queue is unavailable; attempting direct database delivery");
             }
         }
         return deliver(player, file, charge);
@@ -103,7 +109,8 @@ final class WzQuotaLedger {
                 directory.importQuota(player, source, historical).get(12, TimeUnit.SECONDS);
                 synchronized (this) {
                     var remaining = read(legacy);
-                    if (remaining.getAsJsonObject("players").remove(owner) != null) write(legacy, remaining);
+                    if (remaining.getAsJsonObject("players").remove(owner) != null)
+                        write(legacy, remaining);
                 }
             }
             Path folder = pending.resolve(owner);
@@ -129,13 +136,15 @@ final class WzQuotaLedger {
         Set<UUID> players = new HashSet<>();
         synchronized (this) {
             players.addAll(unwritten.keySet());
-            for (String id : read(legacy).getAsJsonObject("players").keySet()) players.add(UUID.fromString(id));
+            for (String id : read(legacy).getAsJsonObject("players").keySet())
+                players.add(UUID.fromString(id));
         }
         try {
             if (Files.isDirectory(pending)) {
                 try (var folders = Files.newDirectoryStream(pending)) {
                     for (Path path : folders)
-                        if (Files.isDirectory(path)) players.add(UUID.fromString(path.getFileName().toString()));
+                        if (Files.isDirectory(path))
+                            players.add(UUID.fromString(path.getFileName().toString()));
                 }
             }
         } catch (IOException e) {
@@ -156,8 +165,14 @@ final class WzQuotaLedger {
         String filename = path.getFileName().toString();
         String id = filename.substring(0, filename.length() - ".json".length());
         try {
-            JsonObject saved = directory.chargeQuota(player, id, number(charge, "requestAt"), number(charge, "amount"))
-                    .get(12, TimeUnit.SECONDS);
+            JsonObject saved =
+                    directory
+                            .chargeQuota(
+                                    player,
+                                    id,
+                                    number(charge, "requestAt"),
+                                    number(charge, "amount"))
+                            .get(12, TimeUnit.SECONDS);
             synchronized (this) {
                 acknowledgeMemory(player, id);
                 try {
@@ -173,4 +188,3 @@ final class WzQuotaLedger {
         }
     }
 }
-

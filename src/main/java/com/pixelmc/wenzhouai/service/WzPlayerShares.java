@@ -29,7 +29,9 @@ final class WzPlayerShares {
         this.directory = directory;
     }
 
-    void discard(UUID owner) { drafts.remove(owner); }
+    void discard(UUID owner) {
+        drafts.remove(owner);
+    }
 
     private JsonObject field(UUID player, String key) throws Exception {
         if (directory != null) return directory.read(player, key).get(5, TimeUnit.SECONDS);
@@ -38,7 +40,8 @@ final class WzPlayerShares {
         return row;
     }
 
-    private JsonObject update(UUID player, String key, Consumer<JsonObject> change) throws Exception {
+    private JsonObject update(UUID player, String key, Consumer<JsonObject> change)
+            throws Exception {
         if (directory == null) {
             synchronized (this) {
                 var path = root.resolve(key).resolve(player + ".json");
@@ -66,13 +69,16 @@ final class WzPlayerShares {
         }
     }
 
-    JsonObject preferences(UUID player) throws Exception { return object(field(player, PREFS), "value"); }
+    JsonObject preferences(UUID player) throws Exception {
+        return object(field(player, PREFS), "value");
+    }
 
     JsonObject reminder(UUID player, JsonObject body) throws Exception {
         String kind = string(body, "kind");
-        if ((!kind.equals("completion") && !kind.equals("unread")) || !body.has("enabled")
-                || !body.get("enabled").isJsonPrimitive() || !body.getAsJsonPrimitive("enabled").isBoolean())
-            return error("提醒设置无效");
+        if ((!kind.equals("completion") && !kind.equals("unread"))
+                || !body.has("enabled")
+                || !body.get("enabled").isJsonPrimitive()
+                || !body.getAsJsonPrimitive("enabled").isBoolean()) return error("提醒设置无效");
         return update(player, PREFS, value -> value.addProperty(kind, flag(body, "enabled")));
     }
 
@@ -82,13 +88,19 @@ final class WzPlayerShares {
         var models = new LinkedHashSet<String>();
         for (var element : thread.getAsJsonArray("messages")) {
             var turn = element.getAsJsonObject();
-            if (!turn.has("reply") || turn.has("itemChoice") || turn.has("topicPrompt") || turn.has("failure") || flag(turn, "stopped")) continue;
+            if (WzHistory.personal(turn)) continue;
+            if (!turn.has("reply")
+                    || turn.has("itemChoice")
+                    || turn.has("topicPrompt")
+                    || turn.has("failure")
+                    || flag(turn, "stopped")) continue;
             var copy = new JsonObject();
             copy.addProperty("question", string(turn, "question"));
             copy.add("reply", object(turn, "reply").deepCopy());
             String model = string(turn, "modelSelection").split("/", 2)[0];
             if (model.isBlank() || model.equals("deepseek")) model = "DeepSeek";
             else if (model.equals("terra-api")) model = "GPT-6.1 Terra";
+            else if (model.equals("gemini-api")) model = "Gemini Helium";
             copy.addProperty("model", model);
             models.add(model);
             turns.add(copy);
@@ -96,7 +108,8 @@ final class WzPlayerShares {
         if (turns.isEmpty()) return error("这段对话还没有可分享的回答");
         var snapshot = new JsonObject();
         snapshot.addProperty("id", UUID.randomUUID().toString());
-        snapshot.addProperty("title", string(thread, "title"));
+        snapshot.addProperty(
+                "title", WzHistory.title(string(turns.get(0).getAsJsonObject(), "question")));
         snapshot.addProperty("sender", sender);
         snapshot.addProperty("models", String.join(" / ", models));
         snapshot.add("messages", turns);
@@ -117,7 +130,8 @@ final class WzPlayerShares {
         if (draft == null || !string(draft, "id").equals(id) || !drafts.remove(owner, draft))
             return error("这份预览已失效，请重新预览");
         var meta = new JsonObject();
-        for (String key : new String[]{"id","title","sender","models"}) meta.add(key, draft.get(key));
+        for (String key : new String[] {"id", "title", "sender", "models"})
+            meta.add(key, draft.get(key));
         write(root.resolve("summaries").resolve(id + ".json"), meta);
         write(snapshotPath(id), draft);
         var result = new JsonObject();
@@ -130,12 +144,15 @@ final class WzPlayerShares {
         var snapshot = read(snapshotPath(id));
         if (!id.equals(string(snapshot, "id"))) return error("这条分享无法打开");
         try {
-            update(player, INBOX, inbox -> {
-                if (inbox.has(id)) return;
-                var entry = new JsonObject();
-                entry.addProperty("at", System.currentTimeMillis());
-                inbox.add(id, entry);
-            });
+            update(
+                    player,
+                    INBOX,
+                    inbox -> {
+                        if (inbox.has(id)) return;
+                        var entry = new JsonObject();
+                        entry.addProperty("at", System.currentTimeMillis());
+                        inbox.add(id, entry);
+                    });
         } catch (Exception unavailable) {
             snapshot.addProperty("warning", "快照已打开，这次未能保存接收记录。");
         }
@@ -145,19 +162,37 @@ final class WzPlayerShares {
     JsonObject list(UUID player, JsonObject body) throws Exception {
         var inbox = object(field(player, INBOX), "value");
         int last = Math.max(0, (inbox.size() - 1) / PAGE);
-        int page = (int)Math.min(last, Math.max(0, number(body, "page")));
+        int page = (int) Math.min(last, Math.max(0, number(body, "page")));
         var rows = new JsonArray();
-        inbox.entrySet().stream().sorted(Comparator
-                .<Map.Entry<String, JsonElement>, Boolean>comparing(e -> flag(e.getValue().getAsJsonObject(), "pinned")).reversed()
-                .thenComparing(Comparator.comparingLong((Map.Entry<String, JsonElement> e) -> number(e.getValue().getAsJsonObject(), "at")).reversed())
-                .thenComparing(Map.Entry::getKey))
-                .skip((long) page * PAGE).limit(PAGE).forEach(e -> {
-                    var saved = read(root.resolve("summaries").resolve(UUID.fromString(e.getKey()) + ".json"));
-                    var row = e.getValue().getAsJsonObject().deepCopy();
-                    for (String key : new String[]{"title","models","sender"}) row.addProperty(key, string(saved,key));
-                    row.addProperty("id", e.getKey());
-                    rows.add(row);
-                });
+        inbox.entrySet().stream()
+                .sorted(
+                        Comparator.<Map.Entry<String, JsonElement>, Boolean>comparing(
+                                        e -> flag(e.getValue().getAsJsonObject(), "pinned"))
+                                .reversed()
+                                .thenComparing(
+                                        Comparator.comparingLong(
+                                                        (Map.Entry<String, JsonElement> e) ->
+                                                                number(
+                                                                        e.getValue()
+                                                                                .getAsJsonObject(),
+                                                                        "at"))
+                                                .reversed())
+                                .thenComparing(Map.Entry::getKey))
+                .skip((long) page * PAGE)
+                .limit(PAGE)
+                .forEach(
+                        e -> {
+                            var saved =
+                                    read(
+                                            root.resolve("summaries")
+                                                    .resolve(
+                                                            UUID.fromString(e.getKey()) + ".json"));
+                            var row = e.getValue().getAsJsonObject().deepCopy();
+                            for (String key : new String[] {"title", "models", "sender"})
+                                row.addProperty(key, string(saved, key));
+                            row.addProperty("id", e.getKey());
+                            rows.add(row);
+                        });
         var result = new JsonObject();
         result.add("rows", rows);
         result.addProperty("count", inbox.size());
@@ -168,10 +203,14 @@ final class WzPlayerShares {
 
     JsonObject manage(UUID player, String action, JsonObject body) throws Exception {
         var id = string(body, "id");
-        update(player, INBOX, inbox -> {
-            if (action.equals("share.delete")) inbox.remove(id);
-            else if (inbox.has(id)) object(inbox,id).addProperty("pinned", flag(body,"pinned"));
-        });
+        update(
+                player,
+                INBOX,
+                inbox -> {
+                    if (action.equals("share.delete")) inbox.remove(id);
+                    else if (inbox.has(id))
+                        object(inbox, id).addProperty("pinned", flag(body, "pinned"));
+                });
         return list(player, body);
     }
 }

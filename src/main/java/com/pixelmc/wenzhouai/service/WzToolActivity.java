@@ -39,6 +39,7 @@ record WzToolActivity(String action, String target, String icon) {
                     new WzToolActivity("查看商品详情", target.equals("*") ? "" : target, "store");
             case "shop_quote" ->
                     new WzToolActivity("核算交易数量", target.equals("*") ? "" : target, "quote");
+            case "player_loadout" -> new WzToolActivity("查看本人配装", "", "item");
             case "food_book_stats" -> new WzToolActivity("统计手册食物", target, "food-book");
             case "worldgen_sources" -> new WzToolActivity("查询自然生成地点", target, "worldgen");
             case "entity_spawns" -> new WzToolActivity("查询生物生成", target, "spawn");

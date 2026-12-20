@@ -56,10 +56,14 @@ final class WzSettings {
         if (!"status".equals(operation)) throw new IllegalStateException("此设置需要游戏服连接");
         JsonObject stored = read(directory.resolve("service.json"));
         JsonObject encrypted = read(directory.resolve("credential.json"));
-        return status(
-                stored,
-                !string(encrypted, "ciphertext").isEmpty() || !string(stored, "key").isEmpty(),
-                number(encrypted, "updatedAt"));
+        var result =
+                status(
+                        stored,
+                        !string(encrypted, "ciphertext").isEmpty()
+                                || !string(stored, "key").isEmpty(),
+                        number(encrypted, "updatedAt"));
+        result.add("gemini", WzGeminiSettings.savedStatus(directory));
+        return result;
     }
 
     synchronized JsonObject admin(String operation, JsonObject input) {

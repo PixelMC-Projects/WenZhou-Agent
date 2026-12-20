@@ -277,6 +277,7 @@ final class WzConversation {
         return switch (id) {
             case WzModelPicker.TERRA -> projectBillingBlocked ? quota : terraQuota;
             case WzModelPicker.DEEPSEEK -> quota;
+            case WzModelPicker.GEMINI -> WzQuota.OFF;
             default -> WzQuota.OFF;
         };
     }
@@ -431,6 +432,7 @@ final class WzConversation {
         WzClient.onEvent(this::onEvent);
         var capabilities = new JsonObject();
         capabilities.addProperty("shareLinks", true);
+        capabilities.addProperty("managedModels", true);
         entryRequest++;
         if (!granted && entryNotice.isEmpty())
             capabilities.addProperty("entryRequest", entryRequest);

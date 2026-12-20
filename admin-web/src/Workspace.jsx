@@ -32,7 +32,7 @@ function ServiceSettings({toast, setUnsaved, gameConnected, serviceRevision}) {
       const attempt = new AbortController();
       pending = attempt;
       const generation = mutations.current;
-      request('status', {}, attempt.signal)
+      request('status', {}, attempt.signal, gameConnected)
         .then(next => {
           if (attempt.signal.aborted || generation !== mutations.current) return;
           setStatus(next);
@@ -57,7 +57,7 @@ function ServiceSettings({toast, setUnsaved, gameConnected, serviceRevision}) {
   }, [revision, gameConnected, serviceRevision]);
 
   return <>
-    {!gameConnected && status && <p className="quiet-note" role="status">游戏服未连接。仍可调整 Terra 设置及 DeepSeek 限额。DeepSeek 密钥与思考等级需连接游戏服。</p>}
+    {!gameConnected && status && <p className="quiet-note" role="status">游戏服未连接。仍可调整 Terra 设置及 DeepSeek 限额。配置 Gemini 或更改 DeepSeek 密钥与思考等级需连接游戏服。</p>}
     <ErrorNotice error={error} retry={() => setRevision(value => value + 1)}/>
     {status
       ? <Service {...status} serviceRevision={serviceRevision} update={update} toast={toast} setUnsaved={setUnsaved} gameConnected={gameConnected}/>

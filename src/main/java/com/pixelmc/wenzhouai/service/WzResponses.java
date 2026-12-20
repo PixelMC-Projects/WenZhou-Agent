@@ -35,7 +35,7 @@ final class WzResponses {
     static final String BILLING = "chatgpt_plan";
     static final String CONTINUATION = "_wzResponsesOutput";
     static final String TITLE_MARK = "[[wz-title]]";
-    private static final String TITLE_INSTRUCTION =
+    static final String TITLE_INSTRUCTION =
             """
             生成玩家最终答复时，在原有正文和摘要之后另起一行写 [[wz-title]] 会话标题。
             标题用简短中文概括当前对话主题，尽量写出具体玩法、物品或工序。
@@ -479,7 +479,7 @@ final class WzResponses {
         return result;
     }
 
-    private static void writeAnswer(JsonObject message, String answer, boolean requestTitle) {
+    static void writeAnswer(JsonObject message, String answer, boolean requestTitle) {
         int marker = answer.indexOf(TITLE_MARK);
         if (marker >= 0) {
             if (requestTitle) {

@@ -9,9 +9,13 @@ import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.tags.TagKey;
+import net.minecraft.util.thread.BlockableEventLoop;
 import net.minecraft.world.item.crafting.RecipeManager;
 
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Function;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /** Structured, read-only game-data lookup used by the server model host. */
@@ -57,6 +61,21 @@ public final class WenzhouReadTools {
                 .thenCompose(result -> pack.check(server, kind, name, hints, result));
     }
 
+    // Resolve the current connection and recheck access on the same thread as the snapshot.
+    static <P> CompletableFuture<JsonObject> trialLoadout(
+            BlockableEventLoop<?> server,
+            Supplier<P> currentPlayer,
+            Predicate<P> connectedOwner,
+            Function<P, JsonObject> snapshot) {
+        return server.submit(
+                () -> {
+                    P player = currentPlayer.get();
+                    if (player == null || !connectedOwner.test(player))
+                        return message("unavailable", "仅限当前单机房主读取本人配装。");
+                    return snapshot.apply(player);
+                });
+    }
+
     private static CompletableFuture<JsonObject> lookup(
             MinecraftServer server,
             String mode,
@@ -65,6 +84,20 @@ public final class WenzhouReadTools {
             int page,
             String hints,
             java.util.UUID requester) {
+        if ("live".equals(mode) && "player_loadout".equals(kind) && !server.isDedicatedServer()) {
+            return trialLoadout(
+                    server,
+                    () -> requester == null ? null : server.getPlayerList().getPlayer(requester),
+                    player ->
+                            !server.isPublished()
+                                    && Boolean.getBoolean("pixelmc.hub.wenzhouTrial")
+                                    && !player.hasDisconnected()
+                                    && server.isSingleplayerOwner(player.getGameProfile())
+                                    && "*".equals(name)
+                                    && page == 1
+                                    && hints.isEmpty(),
+                    com.pixelmc.wenzhouai.loadout.WzLoadoutReader::read);
+        }
         if ("live".equals(mode) && WzManagerGameplay.TOOLS.contains(kind))
             return WzManagerGameplay.read(requester, kind, name, page, hints);
         if ("read".equals(mode) && "command".equals(kind))
@@ -448,7 +481,7 @@ public final class WenzhouReadTools {
                                     message(
                                             "live",
                                             "已一次性汇总配方、战利品表、结构箱子、自然生成、商店、任务奖励与商人交易；需核对具体概率请对命中的战利品表调用"
-                                                + " loot_table，若上述均无结果再查 event_outputs。");
+                                                    + " loot_table，若上述均无结果再查 event_outputs。");
                             result.addProperty("item", itemId);
                             JsonObject counts = new JsonObject();
                             addBranchCount(counts, "recipes", recipesRes);

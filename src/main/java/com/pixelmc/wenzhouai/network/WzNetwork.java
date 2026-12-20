@@ -43,6 +43,7 @@ public final class WzNetwork {
         long window = System.nanoTime();
         long nextShare;
         boolean shareLinks;
+        boolean managedModels;
 
         Connection(ServerPlayer player) {
             this.player = player;
@@ -91,10 +92,14 @@ public final class WzNetwork {
     }
 
     public static void register() {
-        MinecraftForge.EVENT_BUS.addListener((net.minecraftforge.event.RegisterCommandsEvent event) ->
-                WzChatLinks.register(event.getDispatcher(), (player, notice) -> {
-                    if (CHANNEL.isRemotePresent(player.connection.connection)) respond(player, 0, notice);
-                }));
+        MinecraftForge.EVENT_BUS.addListener(
+                (net.minecraftforge.event.RegisterCommandsEvent event) ->
+                        WzChatLinks.register(
+                                event.getDispatcher(),
+                                (player, notice) -> {
+                                    if (CHANNEL.isRemotePresent(player.connection.connection))
+                                        respond(player, 0, notice);
+                                }));
         CHANNEL.messageBuilder(Request.class, 0, NetworkDirection.PLAY_TO_SERVER)
                 .encoder(Request::encode)
                 .decoder(Request::decode)
@@ -159,22 +164,51 @@ public final class WzNetwork {
         java.util.concurrent.CompletableFuture<JsonObject> work;
         try {
             if (request.action.equals("block.capture")) {
-                if (body.size() != 1 || !body.has("pos") || !body.getAsJsonPrimitive("pos").isString())
+                if (body.size() != 1
+                        || !body.has("pos")
+                        || !body.getAsJsonPrimitive("pos").isString())
                     throw new IllegalArgumentException();
-                var look = WzWorldReferences.look(player, BlockPos.of(Long.parseLong(body.get("pos").getAsString())));
-                work = WzService.blockReferenceAccess(id, generation).thenCompose(admitted ->
-                        server.submit(() -> {
-                            if (!admitted || !current(server, connection, id) || generation != WzService.generation(id))
-                                return fail("当前没有问舟方块引用权限。");
-                            try {
-                                return connection.worldReferences.capture(player, look, generation);
-                            } catch (WzWorldReferences.Rejected refused) {
-                                return fail(refused.getMessage());
-                            }
-                        }));
+                var look =
+                        WzWorldReferences.look(
+                                player, BlockPos.of(Long.parseLong(body.get("pos").getAsString())));
+                work =
+                        WzService.blockReferenceAccess(id, generation)
+                                .thenCompose(
+                                        admitted ->
+                                                server.submit(
+                                                        () -> {
+                                                            if (!admitted
+                                                                    || !current(
+                                                                            server, connection, id)
+                                                                    || generation
+                                                                            != WzService.generation(
+                                                                                    id))
+                                                                return fail("当前没有问舟方块引用权限。");
+                                                            try {
+                                                                return connection.worldReferences
+                                                                        .capture(
+                                                                                player,
+                                                                                look,
+                                                                                generation);
+                                                            } catch (
+                                                                    WzWorldReferences.Rejected
+                                                                            refused) {
+                                                                return fail(refused.getMessage());
+                                                            }
+                                                        }));
             } else {
-                if (request.action.equals("status")) connection.shareLinks = body.has("shareLinks") && body.get("shareLinks").getAsBoolean();
-                if (request.action.equals("share.preview")) body.addProperty("sender", player.getGameProfile().getName());
+                if (request.action.equals("status")) {
+                    connection.shareLinks =
+                            body.has("shareLinks") && body.get("shareLinks").getAsBoolean();
+                    connection.managedModels =
+                            body.has("managedModels")
+                                    && body.getAsJsonPrimitive("managedModels").isBoolean()
+                                    && body.get("managedModels").getAsBoolean();
+                }
+                if (request.action.equals("ask") || request.action.equals("model.set"))
+                    body.addProperty("managedModels", connection.managedModels);
+                if (request.action.equals("share.preview"))
+                    body.addProperty("sender", player.getGameProfile().getName());
                 if (request.action.equals("share.publish")) {
                     long now = System.nanoTime();
                     if (now < connection.nextShare) {
@@ -184,7 +218,10 @@ public final class WzNetwork {
                     }
                     connection.nextShare = now + 5_000_000_000L;
                 }
-                var world = request.action.equals("ask") ? connection.worldReferences.attach(player, body, generation) : null;
+                var world =
+                        request.action.equals("ask")
+                                ? connection.worldReferences.attach(player, body, generation)
+                                : null;
                 work = WzService.request(id, request.action, body, world);
             }
         } catch (WzWorldReferences.Rejected refused) {
@@ -196,40 +233,50 @@ public final class WzNetwork {
             respond(player, request.id, fail("问舟操作参数无效"));
             return;
         }
-        work
-                .whenComplete(
-                        (message, error) ->
-                                server.execute(
-                                        () -> {
-                                            connection.pending--;
-                                            if (!current(server, connection, id)) return;
-                                            if (generation != WzService.generation(id)) {
-                                                respond(player, request.id, fail("问舟状态已变更"));
-                                                return;
-                                            }
-                                            if (error == null && request.action.equals("share.publish") && message.has("id")) {
-                                                var line = WzChatLinks.shared(player.getGameProfile().getName(),
-                                                        message.get("title").getAsString(), message.get("id").getAsString());
-                                                PLAYERS.forEach((uuid, target) -> {
-                                                    if (target.shareLinks && current(server, target, uuid)) target.player.sendSystemMessage(line);
+        work.whenComplete(
+                (message, error) ->
+                        server.execute(
+                                () -> {
+                                    connection.pending--;
+                                    if (!current(server, connection, id)) return;
+                                    if (generation != WzService.generation(id)) {
+                                        respond(player, request.id, fail("问舟状态已变更"));
+                                        return;
+                                    }
+                                    if (error == null
+                                            && request.action.equals("share.publish")
+                                            && message.has("id")) {
+                                        var line =
+                                                WzChatLinks.shared(
+                                                        player.getGameProfile().getName(),
+                                                        message.get("title").getAsString(),
+                                                        message.get("id").getAsString());
+                                        PLAYERS.forEach(
+                                                (uuid, target) -> {
+                                                    if (target.shareLinks
+                                                            && current(server, target, uuid))
+                                                        target.player.sendSystemMessage(line);
                                                 });
-                                            }
-                                            respond(
-                                                    player,
-                                                    request.id,
-                                                    error == null ? message : fail("问舟暂不可用"));
-                                        }));
+                                    }
+                                    respond(
+                                            player,
+                                            request.id,
+                                            error == null ? message : fail("问舟暂不可用"));
+                                }));
     }
 
     public static void quotaChanged(MinecraftServer server, UUID target) {
-        server.execute(() -> {
-            JsonObject notice = new JsonObject();
-            notice.addProperty("type", "quota.changed");
-            PLAYERS.forEach((id, connection) -> {
-                if ((target == null || target.equals(id)) && current(server, connection, id))
-                    respond(connection.player, 0, notice);
-            });
-        });
+        server.execute(
+                () -> {
+                    JsonObject notice = new JsonObject();
+                    notice.addProperty("type", "quota.changed");
+                    PLAYERS.forEach(
+                            (id, connection) -> {
+                                if ((target == null || target.equals(id))
+                                        && current(server, connection, id))
+                                    respond(connection.player, 0, notice);
+                            });
+                });
     }
 
     public static void event(MinecraftServer server, UUID id, long generation, JsonObject event) {
