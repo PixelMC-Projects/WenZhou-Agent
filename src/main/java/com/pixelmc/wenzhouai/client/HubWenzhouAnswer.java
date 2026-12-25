@@ -49,6 +49,7 @@ public final class HubWenzhouAnswer {
             float x,
             float y,
             float size,
+            float blockSize,
             ItemFocus focus) {}
 
     private final IdentityHashMap<JsonObject, Layout> layouts = new IdentityHashMap<>();
@@ -322,14 +323,15 @@ public final class HubWenzhouAnswer {
                                     List.of(),
                                     key + "-" + i + "-" + j,
                                     left,
-                                    baseline - 14,
-                                    17.7f,
+                                    baseline - 16f,
+                                    22f,
+                                    18f,
                                     left,
                                     top,
                                     part.width(),
                                     lineHeight);
                     float right = left + part.width();
-                    left += 22;
+                    left += WzParagraph.ITEM_ADVANCE;
                     if (target != null
                             && (target.contains(pointerX, pointerY) || target.id.equals(focusId))) {
                         d.line(left, baseline + 3, right, baseline + 3, 1, muted);
@@ -357,6 +359,7 @@ public final class HubWenzhouAnswer {
             float x,
             float y,
             float size,
+            float blockSize,
             float hitX,
             float hitY,
             float w,
@@ -368,7 +371,7 @@ public final class HubWenzhouAnswer {
         String id = "wz-item-" + key;
         ItemFocus focus =
                 new ItemFocus(id, displayName(item), left, top, right - left, bottom - top);
-        icons.add(new ItemAt(item, variants, x, y, size, focus));
+        icons.add(new ItemAt(item, variants, x, y, size, blockSize, focus));
         if (register != null)
             register.accept(
                     focus,
@@ -394,10 +397,10 @@ public final class HubWenzhouAnswer {
                         : shorten(
                                 d,
                                 displayName(output),
-                                Math.max(0, width - (outX - x + 50 + countWidth)),
+                                Math.max(0, width - (outX - x + 54 + countWidth)),
                                 13);
         float labelWidth = d.textWidth(label, 13, false);
-        float w = Math.min(width, outX - x + 50 + labelWidth + countWidth), h = cardHeight(card);
+        float w = Math.min(width, outX - x + 54 + labelWidth + countWidth), h = cardHeight(card);
         int rule = winter != null ? winter.ruling() : d.dark() ? 0x4095abc9 : 0x366a7c9e;
         int ink = winter != null ? winter.ink() : d.dark() ? 0xffdfe7f4 : 0xff46536e;
         float topInset = card.shapeless ? 30 : 13;
@@ -411,7 +414,7 @@ public final class HubWenzhouAnswer {
             JsonObject item = object(card.items, string(card.slots.get(i)));
             if (item == null) continue;
             List<JsonObject> choices = variants(card, i);
-            addItem(item, choices, key + "-" + i, cx + 4, cy + 4, 19, cx, cy, cell, cell);
+            addItem(item, choices, key + "-" + i, cx + 2, cy + 2, 23, 19, cx, cy, cell, cell);
             if (!resolved(item)) slotFallback(d, displayName(item), cx, cy, cell - 4, ink);
             if (choices.size() > 1) d.text("+", cx + 19, cy + 8, 8, ink, true);
         }
@@ -425,15 +428,16 @@ public final class HubWenzhouAnswer {
                     List.of(),
                     key + "-out",
                     outX,
-                    mid - 11.5f,
+                    mid - 14f,
+                    28,
                     23,
                     outX,
-                    mid - 12,
-                    33 + labelWidth,
-                    24);
-            d.text(label, outX + 29, mid + 5, 13, ink, false);
+                    mid - 14f,
+                    37 + labelWidth,
+                    28);
+            d.text(label, outX + 33, mid + 5, 13, ink, false);
         }
-        d.text(count, outX + 33 + labelWidth, mid + 5, 13, ink, false);
+        d.text(count, outX + 37 + labelWidth, mid + 5, 13, ink, false);
         return y + h;
     }
 
@@ -546,14 +550,19 @@ public final class HubWenzhouAnswer {
                 if (stack.isEmpty()) continue;
                 float itemBottom = originY + (pos.focus.y + pos.focus.height) * sy;
                 g.enableScissor(left, top, right, Math.min(bottom, (int) Math.ceil(itemBottom)));
-                g.pose().pushPose();
                 try {
-                    g.pose().translate(x, y, 0);
-                    g.pose().scale(pos.size * sx / 16, pos.size * sy / 16, 1);
-                    g.renderItem(stack, 0, 0);
-                    g.flush();
+                    WzItemIconLayout.renderItem(
+                            g,
+                            stack,
+                            originX,
+                            originY,
+                            sx,
+                            sy,
+                            pos.x,
+                            pos.y,
+                            pos.size,
+                            pos.blockSize);
                 } finally {
-                    g.pose().popPose();
                     g.disableScissor();
                 }
             }

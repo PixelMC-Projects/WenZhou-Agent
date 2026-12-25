@@ -187,15 +187,26 @@ public final class WzWorldPicker {
         if (!containsDraft(page) || current.phase != Phase.RESTORING) return;
         var picker = current;
         current = null;
-        if (!picker.valid(Minecraft.getInstance())
-                || !page.model.granted
-                || !page.model.blockReferences) {
+        if (!picker.canRestore(page)) {
             page.closePanel();
             return;
         }
         page.resumeWorldBlock();
         page.finishWorldBlock(picker.result);
         if (picker.error != null) page.worldBlockError(picker.error);
+    }
+
+    private boolean canRestore(WzPage target) {
+        return valid(Minecraft.getInstance()) && target.model.entry() && target.model.blockReferences;
+    }
+
+    private void returnToHub() {
+        WzWorldPicker picker = this;
+        ClientBootstrap.openForExternal(
+                view -> {
+                    WzPage target = view == null ? null : view.externalPage(WzPage.class);
+                    if (target == picker.page) hubVisible(target);
+                });
     }
 
     private boolean valid(Minecraft minecraft) {
@@ -296,7 +307,7 @@ public final class WzWorldPicker {
                 picker.returnAttempts++;
                 LOGGER.info(
                         "[WzWorldPicker] Retrying Hub return (attempt {})", picker.returnAttempts);
-                ClientBootstrap.open();
+                picker.returnToHub();
             }
             return;
         }
@@ -333,7 +344,7 @@ public final class WzWorldPicker {
             picker.at = now;
             picker.returnAttempts = 0;
             Panel.clearTitles();
-            ClientBootstrap.open();
+            picker.returnToHub();
         }
     }
 

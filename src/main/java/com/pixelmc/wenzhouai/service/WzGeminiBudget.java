@@ -5,6 +5,7 @@ import static com.pixelmc.wenzhouai.service.WzData.*;
 import com.google.gson.JsonObject;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.ZoneId;
@@ -50,6 +51,10 @@ final class WzGeminiBudget {
         return boundary(YearMonth.from(start(today, day)).plusMonths(1), day);
     }
 
+    private static LocalDate monday(LocalDate day) {
+        return day.with(DayOfWeek.MONDAY);
+    }
+
     private static long amount(JsonObject row, String key) {
         var v = row.get(key);
         if (v != null && v.isJsonPrimitive() && v.getAsJsonPrimitive().isNumber()) {
@@ -62,8 +67,7 @@ final class WzGeminiBudget {
     private JsonObject load() {
         var state = read(file);
         if (state.size() == 0 && java.nio.file.Files.notExists(file)) return state;
-        if (!(state.get("pending") instanceof JsonObject pending)
-                || !(state.get("dailySpent") instanceof JsonObject daily)) {
+        if (!(state.get("pending") instanceof JsonObject pending)) {
             throw new IllegalStateException("Gemini 账本不可用");
         }
         long policy = amount(state, "cycleDay");
@@ -76,18 +80,34 @@ final class WzGeminiBudget {
             throw new IllegalStateException("Gemini 账期无效");
         }
         amount(state, "spent");
-        for (String player : daily.keySet()) {
-            UUID.fromString(player);
-            amount(daily, player);
+        if (state.has("dailySpent")) {
+            // v1 kept only the last day's attribution. The full server balance stays intact.
+            if (state.has("weeklySpent")
+                    || state.has("monthlySpent")
+                    || !(state.get("dailySpent") instanceof JsonObject daily))
+                throw new IllegalStateException("Gemini 账本版本冲突");
+            state.add("weeklySpent", daily.deepCopy());
+            state.add("monthlySpent", daily);
+        }
+        for (String key : new String[] {"weeklySpent", "monthlySpent"}) {
+            if (!(state.get(key) instanceof JsonObject balances))
+                throw new IllegalStateException("Gemini 个人账本不可用");
+            for (String player : balances.keySet()) {
+                UUID.fromString(player);
+                amount(balances, player);
+            }
         }
         for (var entry : pending.entrySet()) {
             UUID.fromString(entry.getKey());
             var hold = entry.getValue().getAsJsonObject();
             UUID.fromString(string(hold, "player"));
             var heldDay = LocalDate.parse(string(hold, "day"));
-            if (!cycle.toString().equals(string(hold, "cycle"))
-                    || heldDay.isBefore(cycle)
+            var heldCycle = LocalDate.parse(string(hold, "cycle"));
+            if (heldDay.isBefore(heldCycle)
                     || heldDay.isAfter(day)
+                    || (heldDay.isBefore(cycle)
+                            ? heldDay.isBefore(monday(day))
+                            : !heldCycle.equals(cycle))
                     || amount(hold, "reserved") == 0) {
                 throw new IllegalStateException("Gemini 预留记录异常");
             }
@@ -99,21 +119,34 @@ final class WzGeminiBudget {
         if (cycleDay < 1 || cycleDay > 31) throw new IllegalArgumentException();
         LocalDate today = LocalDate.now(clock);
         boolean first = state.size() == 0;
+        boolean legacy = state.remove("dailySpent") != null;
         if (!first
+                && !legacy
                 && cycleDay == number(state, "cycleDay")
                 && today.toString().equals(string(state, "day"))) return state;
         if (!first && today.isBefore(LocalDate.parse(string(state, "day"))))
             throw new IllegalStateException("Gemini 账本时间异常");
+        if (first) state.add("pending", new JsonObject());
         if (first || !today.isBefore(LocalDate.parse(string(state, "end")))) {
-            state.addProperty("cycle", start(today, cycleDay).toString());
+            // Close under the policy in force at the boundary, even on a simultaneous edit.
+            int previous = first ? cycleDay : (int) number(state, "cycleDay");
+            state.addProperty("cycle", start(today, previous).toString());
             state.addProperty("spent", 0L);
-            // Late replies for expired windows must never debit a new window.
-            state.add("pending", new JsonObject());
+            state.add("monthlySpent", new JsonObject());
         }
-        if (!today.toString().equals(string(state, "day"))) {
-            state.addProperty("day", today.toString());
-            state.add("dailySpent", new JsonObject());
-        }
+        var week = monday(today);
+        if (first || LocalDate.parse(string(state, "day")).isBefore(week))
+            state.add("weeklySpent", new JsonObject());
+        state.addProperty("day", today.toString());
+        // A pending call can still belong to this week after the billing cycle ends, or vice versa.
+        var cycle = LocalDate.parse(string(state, "cycle"));
+        var earliest = week.isBefore(cycle) ? week : cycle;
+        state.getAsJsonObject("pending")
+                .entrySet()
+                .removeIf(
+                        entry ->
+                                LocalDate.parse(string(entry.getValue().getAsJsonObject(), "day"))
+                                        .isBefore(earliest));
         // A policy change moves the next boundary, never the balance or pending reservations.
         state.addProperty("cycleDay", cycleDay);
         state.addProperty("end", next(today, cycleDay).toString());
@@ -122,21 +155,23 @@ final class WzGeminiBudget {
         return state;
     }
 
-    private static long pending(JsonObject state, String player) {
+    private static long pending(JsonObject state, String player, LocalDate since) {
         long sum = 0;
         for (var entry : state.getAsJsonObject("pending").entrySet()) {
             var row = entry.getValue().getAsJsonObject();
-            if (player == null
-                    || (player.equals(string(row, "player"))
-                            && string(state, "day").equals(string(row, "day"))))
+            if ((player == null || player.equals(string(row, "player")))
+                    && !LocalDate.parse(string(row, "day")).isBefore(since))
                 sum = Math.addExact(sum, amount(row, "reserved"));
         }
         return sum;
     }
 
-    private static long daily(JsonObject state, String player) {
-        var players = state.getAsJsonObject("dailySpent");
+    private static long spent(JsonObject players, String player) {
         return players.has(player) ? amount(players, player) : 0;
+    }
+
+    private static void charge(JsonObject players, String player, long actual) {
+        players.addProperty(player, Math.addExact(spent(players, player), actual));
     }
 
     Reservation reserve(UUID player, WzGeminiSettings.Config config, long inputBound)
@@ -145,24 +180,37 @@ final class WzGeminiBudget {
         synchronized (LOCK) {
             var state = current(load(), config.cycleDay());
             String id = player.toString();
+            var cycle = LocalDate.parse(string(state, "cycle"));
+            var week = monday(LocalDate.parse(string(state, "day")));
+            long server =
+                    config.serverMonthly()
+                            - Math.addExact(amount(state, "spent"), pending(state, null, cycle));
             long monthly =
-                    config.monthly() - Math.addExact(amount(state, "spent"), pending(state, null));
-            long daily = config.daily() - Math.addExact(daily(state, id), pending(state, id));
-            long remaining = Math.min(monthly, daily);
+                    config.playerMonthly()
+                            - Math.addExact(
+                                    spent(state.getAsJsonObject("monthlySpent"), id),
+                                    pending(state, id, cycle));
+            long weekly =
+                    config.weekly()
+                            - Math.addExact(
+                                    spent(state.getAsJsonObject("weeklySpent"), id),
+                                    pending(state, id, week));
+            long remaining = Math.min(server, Math.min(monthly, weekly));
+            String scope = remaining == server ? "全服本期" : remaining == monthly ? "个人本月" : "个人本周";
             long minimum = MIN_OUTPUT * OUTPUT;
             if (remaining < minimum) {
-                throw new Refused(
-                        (monthly <= daily ? "全服本期" : "今日个人") + " Gemini 可用额度不足，请切换 DeepSeek。",
-                        false);
+                throw new Refused(scope + " Gemini 可用额度不足，请切换 DeepSeek。", false);
             }
             if (inputBound > (remaining - minimum) / INPUT) {
-                boolean oversized =
-                        inputBound > (Math.min(config.daily(), config.monthly()) - minimum) / INPUT;
+                long ceiling =
+                        Math.min(
+                                config.serverMonthly(),
+                                Math.min(config.weekly(), config.playerMonthly()));
+                boolean oversized = inputBound > (ceiling - minimum) / INPUT;
                 throw new Refused(
                         oversized
                                 ? "本次上下文过大，请新开话题。"
-                                : (monthly <= daily ? "全服本期" : "今日个人")
-                                        + " Gemini 剩余额度不足以处理本次上下文，请新开话题或切换 DeepSeek。",
+                                : scope + " Gemini 剩余额度不足以处理本次上下文，请新开话题或切换 DeepSeek。",
                         true);
             }
             long input = inputBound * INPUT;
@@ -190,12 +238,14 @@ final class WzGeminiBudget {
             var entry = state.getAsJsonObject("pending").remove(operation.toString());
             if (entry == null) return;
             var row = entry.getAsJsonObject();
-            state.addProperty("spent", Math.addExact(amount(state, "spent"), actual));
-            if (string(state, "day").equals(string(row, "day"))) {
-                String player = string(row, "player");
-                state.getAsJsonObject("dailySpent")
-                        .addProperty(player, Math.addExact(daily(state, player), actual));
+            String player = string(row, "player");
+            if (string(state, "cycle").equals(string(row, "cycle"))) {
+                state.addProperty("spent", Math.addExact(amount(state, "spent"), actual));
+                charge(state.getAsJsonObject("monthlySpent"), player, actual);
             }
+            if (!LocalDate.parse(string(row, "day"))
+                    .isBefore(monday(LocalDate.parse(string(state, "day")))))
+                charge(state.getAsJsonObject("weeklySpent"), player, actual);
             write(file, state);
         }
     }
@@ -205,7 +255,9 @@ final class WzGeminiBudget {
             var state = current(load(), cycleDay);
             var result = new JsonObject();
             result.addProperty("spentNanoUsd", amount(state, "spent"));
-            result.addProperty("pendingNanoUsd", pending(state, null));
+            result.addProperty(
+                    "pendingNanoUsd",
+                    pending(state, null, LocalDate.parse(string(state, "cycle"))));
             result.add("cycleEnd", state.get("end"));
             return result;
         }

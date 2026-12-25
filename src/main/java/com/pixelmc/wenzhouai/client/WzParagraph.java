@@ -9,6 +9,8 @@ import java.util.Locale;
 
 /** Measures formatted paragraphs once in Hub canvas units. Positions are relative to the paragraph. */
 final class WzParagraph {
+    static final float ITEM_ADVANCE = 25f;
+
     record Run(String text, boolean bold, boolean muted, String link, JsonObject item) {
         Run(String text) {
             this(text, false, false, null, null);
@@ -31,7 +33,7 @@ final class WzParagraph {
         width = Math.max(1, width);
         for (Run run : runs) {
             if (run.item != null) {
-                float itemWidth = 22 + draw.textWidth(run.text, size, run.bold);
+                float itemWidth = ITEM_ADVANCE + draw.textWidth(run.text, size, run.bold);
                 if (cursor > 0 && cursor + itemWidth > width) nextLine();
                 add(run, run.text, itemWidth);
                 continue;

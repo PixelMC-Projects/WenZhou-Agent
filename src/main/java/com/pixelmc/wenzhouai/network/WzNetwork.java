@@ -4,8 +4,8 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.pixelmc.wenzhouai.service.WzService;
 import com.pixelmc.wenzhouai.service.WzWorldReferences;
-import net.minecraft.core.BlockPos;
 
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
@@ -36,7 +36,7 @@ public final class WzNetwork {
     private static Consumer<Response> receiver = response -> {};
 
     private static final class Connection {
-        final ServerPlayer player;
+        ServerPlayer player;
         final WzWorldReferences worldReferences = new WzWorldReferences();
         int requests;
         int pending;
@@ -47,6 +47,14 @@ public final class WzNetwork {
 
         Connection(ServerPlayer player) {
             this.player = player;
+        }
+
+        boolean sameTransport(ServerPlayer candidate) {
+            return player == candidate
+                    || player != null
+                            && candidate != null
+                            && player.connection != null
+                            && player.connection == candidate.connection;
         }
 
         boolean enter() {
@@ -115,10 +123,22 @@ public final class WzNetwork {
                 .consumerMainThread((response, ctx) -> receiver.accept(response))
                 .add();
         MinecraftForge.EVENT_BUS.addListener(
+                (PlayerEvent.PlayerRespawnEvent event) -> {
+                    if (!(event.getEntity() instanceof ServerPlayer next)) return;
+                    // Respawn replaces the ServerPlayer entity on the same network connection;
+                    // never transfer capability flags to a different login connection.
+                    PLAYERS.computeIfPresent(
+                            next.getUUID(),
+                            (uuid, existing) -> {
+                                if (existing.sameTransport(next)) existing.player = next;
+                                return existing;
+                            });
+                });
+        MinecraftForge.EVENT_BUS.addListener(
                 (PlayerEvent.PlayerLoggedOutEvent event) -> {
                     if (!(event.getEntity() instanceof ServerPlayer player)) return;
                     Connection existing = PLAYERS.get(player.getUUID());
-                    if (existing != null && existing.player == player) {
+                    if (existing != null && existing.sameTransport(player)) {
                         PLAYERS.remove(player.getUUID());
                         WzService.disconnect(player.getUUID());
                     }
@@ -138,10 +158,13 @@ public final class WzNetwork {
         Connection connection =
                 PLAYERS.compute(
                         id,
-                        (uuid, previous) ->
-                                previous != null && previous.player == player
-                                        ? previous
-                                        : new Connection(player));
+                        (uuid, previous) -> {
+                            if (previous != null && previous.sameTransport(player)) {
+                                previous.player = player;
+                                return previous;
+                            }
+                            return new Connection(player);
+                        });
         if (!connection.enter()) {
             respond(player, request.id, fail("请求过于频繁，请稍后重试"));
             return;
@@ -239,8 +262,11 @@ public final class WzNetwork {
                                 () -> {
                                     connection.pending--;
                                     if (!current(server, connection, id)) return;
+                                    // A respawn can replace the entity while this request is
+                                    // pending.
+                                    ServerPlayer recipient = connection.player;
                                     if (generation != WzService.generation(id)) {
-                                        respond(player, request.id, fail("问舟状态已变更"));
+                                        respond(recipient, request.id, fail("问舟状态已变更"));
                                         return;
                                     }
                                     if (error == null
@@ -248,7 +274,7 @@ public final class WzNetwork {
                                             && message.has("id")) {
                                         var line =
                                                 WzChatLinks.shared(
-                                                        player.getGameProfile().getName(),
+                                                        recipient.getGameProfile().getName(),
                                                         message.get("title").getAsString(),
                                                         message.get("id").getAsString());
                                         PLAYERS.forEach(
@@ -259,9 +285,14 @@ public final class WzNetwork {
                                                 });
                                     }
                                     respond(
-                                            player,
+                                            recipient,
                                             request.id,
-                                            error == null ? message : fail("问舟暂不可用"));
+                                            error == null
+                                                    ? WzLegacyProjection.projectResponse(
+                                                            request.action,
+                                                            message,
+                                                            connection.managedModels)
+                                                    : fail("问舟暂不可用"));
                                 }));
     }
 
@@ -286,7 +317,10 @@ public final class WzNetwork {
                     if (connection != null
                             && current(server, connection, id)
                             && generation == WzService.generation(id))
-                        respond(connection.player, 0, event);
+                        respond(
+                                connection.player,
+                                0,
+                                WzLegacyProjection.projectEvent(event, connection.managedModels));
                 });
     }
 

@@ -22,7 +22,7 @@ final class WzModelPicker {
     static final String TERRA_LABEL = "GPT-6.1 Terra";
     private static final String MODEL_ROW = "wz-model-choice-";
     private static final String EFFORT_ROW = "wz-model-effort-";
-    private static final float MENU_WIDTH = 234, ROW_HEIGHT = 31, TRIGGER_HEIGHT = 30;
+    private static final float MENU_WIDTH = 256, ROW_HEIGHT = 31, TRIGGER_HEIGHT = 30;
     private static final int VISIBLE_MODELS = 7;
     private static final Pattern MODEL_ID = Pattern.compile("[A-Za-z0-9._-]{1,96}");
     private static final List<String> CHATGPT_EFFORTS =
@@ -37,6 +37,7 @@ final class WzModelPicker {
             boolean managedOnly,
             List<Option> options,
             Option selected,
+            boolean selectedUnavailable,
             String effort,
             String effectiveEffort) {
         static State from(JsonObject value) {
@@ -48,25 +49,24 @@ final class WzModelPicker {
                             ? new Option(DEEPSEEK, DEFAULT_MODEL.label(), List.of())
                             : DEFAULT_MODEL;
             Map<String, Option> options = new LinkedHashMap<>();
+            Map<String, Option> unavailable = new LinkedHashMap<>();
             options.put(DEEPSEEK, deepSeek);
             for (JsonElement entry : WzConversation.array(value, "models")) {
                 if (!entry.isJsonObject()) continue;
                 JsonObject row = entry.getAsJsonObject();
                 String id = WzConversation.str(row, "id");
                 if (!MODEL_ID.matcher(id).matches() || options.containsKey(id)) continue;
+                boolean enabled = !row.has("enabled") || WzConversation.flag(row, "enabled");
                 if (TERRA.equals(id)) {
-                    options.put(id, new Option(id, TERRA_LABEL, List.of()));
+                    Option option = new Option(id, TERRA_LABEL, List.of());
+                    if (enabled) options.put(id, option);
+                    else unavailable.putIfAbsent(id, option);
                     continue;
                 }
                 if (GEMINI.equals(id)) {
-                    options.put(
-                            id,
-                            new Option(
-                                    id,
-                                    row.has("enabled") && !WzConversation.flag(row, "enabled")
-                                            ? GEMINI_LABEL + " · 已停用"
-                                            : GEMINI_LABEL,
-                                    List.of()));
+                    Option option = new Option(id, GEMINI_LABEL, List.of());
+                    if (enabled) options.put(id, option);
+                    else unavailable.putIfAbsent(id, option);
                     continue;
                 }
                 if (managedOnly || !connected) continue;
@@ -90,7 +90,18 @@ final class WzModelPicker {
             }
 
             String modelId = WzConversation.str(value, "model");
-            Option model = options.getOrDefault(modelId, deepSeek);
+            boolean selectedUnavailable = false;
+            Option model = options.get(modelId);
+            if (model == null) {
+                // Hide withdrawn Terra/Helium from the menu, but never silently switch away.
+                Option withdrawn = unavailable.get(modelId);
+                if (withdrawn != null) {
+                    model = withdrawn;
+                    selectedUnavailable = true;
+                } else {
+                    model = deepSeek;
+                }
+            }
             String effort = WzConversation.str(WzConversation.obj(value, "efforts"), model.id());
             if (!model.efforts().contains(effort))
                 effort =
@@ -109,8 +120,21 @@ final class WzModelPicker {
                     managedOnly,
                     List.copyOf(options.values()),
                     model,
+                    selectedUnavailable,
                     effort,
                     effective);
+        }
+
+        boolean visible() {
+            return !managedOnly || options.size() > 1 || selectedUnavailable;
+        }
+
+        String triggerLabel() {
+            return selectedUnavailable ? "选择模型" : selected.label();
+        }
+
+        String unavailableNotice() {
+            return selectedUnavailable ? "上次使用的模型已不可用" : "";
         }
 
         boolean terra() {
@@ -130,7 +154,7 @@ final class WzModelPicker {
         }
 
         boolean showEffort() {
-            return !managedOnly && !terra() && !gemini();
+            return !managedOnly && !selectedUnavailable && !terra() && !gemini();
         }
 
         String snapshot() {
@@ -190,7 +214,7 @@ final class WzModelPicker {
     }
 
     float triggerWidth(HubDraw draw, State state) {
-        return Math.min(144, draw.textWidth(state.selected().label(), 12, false))
+        return Math.min(144, draw.textWidth(state.triggerLabel(), 12, false))
                 + (state.showEffort()
                         ? draw.textWidth(effortLabel(state.effectiveEffort()), 12, false) + 14
                         : 0)
@@ -219,7 +243,8 @@ final class WzModelPicker {
         int color = hovered || open ? ink : alpha(muted, enabled ? 1 : .65f);
         String effort = effortLabel(state.effectiveEffort());
         float textWidth = width - 27;
-        String label = state.selected().label();
+        String displayLabel = state.triggerLabel();
+        String label = displayLabel;
         if (state.showEffort()) {
             float effortWidth = draw.textWidth(effort, 12, false);
             textWidth -= effortWidth + 14;
@@ -229,7 +254,7 @@ final class WzModelPicker {
             label += " · 思考强度：" + effort;
         }
         draw.text(
-                ellipsize(draw, state.selected().label(), 12, textWidth),
+                ellipsize(draw, displayLabel, 12, textWidth),
                 x + 8,
                 mid + 4,
                 12,
@@ -243,10 +268,10 @@ final class WzModelPicker {
         if (open) {
             close();
             host.wenzhouFocus(TRIGGER);
-        } else if (state != null && !conversation.busy()) {
+        } else if (state != null && !state.options().isEmpty() && !conversation.busy()) {
             open = true;
             firstModel = 0;
-            focusOption(state, state.options().indexOf(state.selected()));
+            focusOption(state, Math.max(0, state.options().indexOf(state.selected())));
         }
     }
 
@@ -254,6 +279,7 @@ final class WzModelPicker {
             HubDraw draw,
             WzReferenceTools.Hits hits,
             State state,
+            boolean alignLeft,
             float mx,
             float my,
             String focus,
@@ -277,9 +303,9 @@ final class WzModelPicker {
                         + lockedHeight
                         + (state.showEffort() ? 45 : 0)
                         + (terra || gemini ? 54 : 0);
-        float x = trigger.x + trigger.w - MENU_WIDTH;
-        float y = trigger.y - h - 10;
-        if (y < 63 && trigger.y + trigger.h + h + 10 < 846) y = trigger.y + trigger.h + 10;
+        float x = alignLeft ? Math.min(trigger.x, 1244f - MENU_WIDTH) : trigger.x + trigger.w - MENU_WIDTH;
+        float y = trigger.y - h - 18;
+        if (y < 63 && trigger.y + trigger.h + h + 18 < 846) y = trigger.y + trigger.h + 18;
         menu = new Bounds(x, y, MENU_WIDTH, h);
         WzWinter winter = WzWinter.forDraw(draw);
         if (winter != null) winter.popover(draw, x, y, MENU_WIDTH, h);
@@ -294,7 +320,7 @@ final class WzModelPicker {
         for (int i = firstModel; i < firstModel + visible; i++, rowY += ROW_HEIGHT) {
             Option option = state.options().get(i);
             String id = MODEL_ROW + option.id();
-            boolean selected = state.selected().id().equals(option.id());
+            boolean selected = !state.selectedUnavailable() && state.selected().id().equals(option.id());
             Bounds row = new Bounds(x + 6, rowY, MENU_WIDTH - 12, ROW_HEIGHT - 1);
             if (id.equals(focus) || enabled && row.contains(mx, my))
                 draw.roundRect(row.x, row.y, row.w, row.h, 7, alpha(blue, .1f));

@@ -12,7 +12,13 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
-record WzUsage(String cost, String note, List<Row> rows, String displayCost, String costLabel) {
+record WzUsage(
+        String title,
+        String cost,
+        String note,
+        List<Row> rows,
+        String displayCost,
+        String costLabel) {
     private static String group(String id) {
         return switch (id) {
             case WzModelPicker.TERRA -> "openai_api";
@@ -178,7 +184,12 @@ record WzUsage(String cost, String note, List<Row> rows, String displayCost, Str
                                                         + money.format(
                                                                 BigDecimal.valueOf(value, 9)))));
         if (unknown > 0) rows.add(new Row("未识别计费来源", numbers.format(unknown)));
+        String title =
+                otherCosts.isEmpty() || planOnly
+                        ? "本对话用量"
+                        : providerName(source) + " 用量";
         return new WzUsage(
+                title,
                 cost,
                 note,
                 List.copyOf(rows),
@@ -186,7 +197,15 @@ record WzUsage(String cost, String note, List<Row> rows, String displayCost, Str
                 planOnly ? "本对话用量计入 ChatGPT 套餐" : "本对话" + costRow + " " + cost);
     }
 
+    private static String providerName(String source) {
+        return switch (source) {
+            case "gemini_api" -> "Gemini";
+            case "openai_api" -> "Terra";
+            default -> "DeepSeek";
+        };
+    }
+
     private static String usdLabel(String source) {
-        return ("gemini_api".equals(source) ? "Gemini" : "Terra") + " 累计费用（美元）";
+        return providerName(source) + " 累计费用（美元）";
     }
 }

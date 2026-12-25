@@ -34,9 +34,11 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Consumer;
 
 /** Native guide surface within the Hub's frame. */
 public final class WzPage implements HubExternalPage {
@@ -176,8 +178,8 @@ public final class WzPage implements HubExternalPage {
     private float restoreScroll;
     private long settingsChanged, shareExit;
     private Runnable afterShareExit;
-    private float pickerY;
-    private static final float SEARCH_H = 41, ROW_H = 42;
+    private float pickerY, dockCardTop;
+    private static final float SEARCH_H = 41, ROW_H = 42, USAGE_TIP_W = 274f, DOCK_STATUS_H = 26f;
     private static final String[] QUICK_ASK_PRESETS = {
         "怎么获取？", "有什么用，怎么使用？", "有哪些主要用途或关联玩法？",
     };
@@ -189,6 +191,16 @@ public final class WzPage implements HubExternalPage {
 
     private QuickAskItem quickAskItem;
     private long suppressQuickAskCharUntil;
+
+    static final int WIDTH_CACHE_MAX_ENTRIES = 2048;
+    static final int WIDTH_CACHE_MAX_KEY_CHARS = 128;
+    static final int WIDTH_CACHE_MAX_TOTAL_CHARS = 65_536;
+
+    private record WidthKey(int sizeBits, String text) {}
+
+    private final Map<WidthKey, Float> widthCache = new LinkedHashMap<>(256, 0.75f, true);
+    private int widthCacheChars;
+    private HubDraw widthCacheDraw;
 
     private HubTextEditor wrapper = new HubTextEditor(true, 65536);
     private HubDraw draw;
@@ -388,6 +400,39 @@ public final class WzPage implements HubExternalPage {
         return model.entryConfirmed || model.entry() || !model.entryNotice.isEmpty();
     }
 
+    // Explicit replay from the handbook. Never choose a thread, clear the draft, or consume an
+    // unread.
+    @Override
+    public boolean canReplayGuide() {
+        return model.entry()
+                && !active
+                && !model.busy()
+                && !shares.writing
+                && shares.page == null
+                && waiting() == null
+                && quickAskItem == null
+                && !openWhenReady;
+    }
+
+    @Override
+    public boolean replayGuide() {
+        if (!canReplayGuide()) return false;
+        history = false;
+        confirm = null;
+        switchRoute(true, System.nanoTime());
+        paneChanged = opened;
+        wantFocus = false;
+        replayIntro();
+        return true;
+    }
+
+    private void replayIntro() {
+        settings = picker.open = usageOpen = quotaOpen = false;
+        modelPicker.close();
+        tools.close();
+        firstGuide.open(System.nanoTime());
+    }
+
     private void openEntry() {
         if (!model.entry()) {
             if (model.entryConfirmed && model.checking) {
@@ -411,13 +456,19 @@ public final class WzPage implements HubExternalPage {
     }
 
     boolean quickAskAvailable() {
-        return model.entry() && !model.writing;
+        return model.entry() && !model.writing && !WzWorldPicker.containsDraft(this);
     }
 
     boolean openQuickAsk(ItemStack stack, ResourceLocation id) {
         if (stack == null || stack.isEmpty() || id == null) return false;
         refresh();
+        return openQuickAskLocal(stack, id);
+    }
+
+    boolean openQuickAskLocal(ItemStack stack, ResourceLocation id) {
+        if (stack == null || stack.isEmpty() || id == null) return false;
         if (!quickAskAvailable()) return false;
+        openWhenReady = false;
         resetExtras();
         history = false;
         confirm = null;
@@ -525,11 +576,12 @@ public final class WzPage implements HubExternalPage {
         } else if (tools.open() && !toolFocus(focus)) {
             tools.close();
         }
+        var visibleModel = visibleModelState();
         if (!active
                 || history
                 || waiting() != null
                 || firstGuide.active()
-                || model.modelPicker() == null
+                || visibleModel == null
                 || !modelPicker.focused(focus)
                 || (model.busy() && !model.modelUpdating())) modelPicker.close();
         answer.beginFrame();
@@ -627,12 +679,12 @@ public final class WzPage implements HubExternalPage {
                     if ((empty() && !firstGuide.active()
                                     || model.socialEnabled && firstGuide.showingReminders())
                             && !WzWorldPicker.containsDraft(this)) drawSettings();
+                    var mc = net.minecraft.client.Minecraft.getInstance();
                     if (active
                             && !firstGuide.active()
-                            && net.minecraft.client.Minecraft.getInstance().screen
-                                    instanceof com.pixelmc.hub.client.HubScreen
-                            && net.minecraft.client.Minecraft.getInstance().isWindowActive())
-                        model.markVisibleRead();
+                            && mc != null
+                            && mc.screen instanceof com.pixelmc.hub.client.HubScreen
+                            && mc.isWindowActive()) model.markVisibleRead();
                 }
             } finally {
                 if (homeArrival < 1) d.restore();
@@ -670,7 +722,7 @@ public final class WzPage implements HubExternalPage {
     }
 
     private int unreadColor() {
-        return winter != null ? winter.mailInk() : dark ? 0xffb9a5ff : 0xff087d8b;
+        return winter != null ? winter.pine() : dark ? 0xffb9a5ff : 0xff087d8b;
     }
 
     private void resetExtras() {
@@ -687,6 +739,7 @@ public final class WzPage implements HubExternalPage {
         tools.close();
         picker.open = false;
         modelPicker.close();
+        usageOpen = quotaOpen = false;
         host.wenzhouFocus(
                 settings
                         ? (model.socialEnabled ? "wz-pref-completion" : "wz-pref-quick-global")
@@ -825,16 +878,53 @@ public final class WzPage implements HubExternalPage {
     }
 
     private void chatLink(String kind, String id) {
-        if (kind.equals("link.answer") && !model.entry()) return;
-        if (!(net.minecraft.client.Minecraft.getInstance().screen
-                instanceof com.pixelmc.hub.client.HubScreen))
-            com.pixelmc.hub.client.ClientBootstrap.open();
-        if (!active) switchRoute(true, System.nanoTime());
-        if (kind.equals("link.shared")) openShares(WzShareView.Page.EXTERNAL, id, 0);
-        else {
-            resetExtras();
-            choose(id);
+        boolean hubOpen =
+                net.minecraft.client.Minecraft.getInstance().screen
+                        instanceof com.pixelmc.hub.client.HubScreen;
+        openChatLink(kind, id, hubOpen, com.pixelmc.hub.client.ClientBootstrap::openForExternal);
+    }
+
+    void openChatLink(String kind, String id, boolean hubOpen, Consumer<Consumer<HubView>> opener) {
+        if (kind == null || id == null || id.isBlank()) return;
+        boolean shared = kind.equals("link.shared");
+        if (!shared && !kind.equals("link.answer")) return;
+        if (WzWorldPicker.containsDraft(this)) return;
+        if (!shared && (!model.entry() || model.writing)) return;
+        long expectedEpoch = model.epoch();
+        if (hubOpen) {
+            applyChatLink(kind, id, expectedEpoch);
+            return;
         }
+        opener.accept(
+                view -> {
+                    WzPage target = view == null ? null : view.externalPage(WzPage.class);
+                    if (target == this) target.applyChatLink(kind, id, expectedEpoch);
+                });
+    }
+
+    private void applyChatLink(String kind, String id, long expectedEpoch) {
+        if (model.epoch() != expectedEpoch || WzWorldPicker.containsDraft(this)) return;
+        openWhenReady = false;
+        if (kind.equals("link.shared")) {
+            if (!active) switchRoute(true, System.nanoTime());
+            openShares(WzShareView.Page.EXTERNAL, id, 0);
+            return;
+        }
+        if (!model.entry() || model.writing) return;
+        if (!active) switchRoute(true, System.nanoTime());
+        resetExtras();
+        if (id.equals(model.selected)
+                && !model.loadingHistory
+                && model.historyError.isEmpty()
+                && !model.turns.isEmpty()) {
+            settings = history = picker.open = false;
+            modelPicker.close();
+            tools.close();
+            confirm = null;
+            wantFocus = true;
+            return;
+        }
+        choose(id);
     }
 
     private void openShares(WzShareView.Page target, String id, int index) {
@@ -1212,35 +1302,46 @@ public final class WzPage implements HubExternalPage {
         return turn.itemChoice != null && turn == waiting();
     }
 
+    private WzModelPicker.State visibleModelState() {
+        var state = model.modelPicker();
+        return state != null && state.visible() ? state : null;
+    }
+
     private void drawChat() {
+        var rawModelState = model.modelPicker();
+        var modelState = visibleModelState();
+        boolean modelUnavailable = model.modelUnavailable();
         WzUsage usage =
                 usageCache.get(
                         model.turns,
-                        model.modelPicker() == null
+                        rawModelState == null
                                 ? WzModelPicker.DEEPSEEK
-                                : model.modelPicker().selected().id());
+                                : rawModelState.selected().id());
         String cost = usage.displayCost();
-        var modelState = model.modelPicker();
-        boolean showCost = modelState == null || !modelState.chatGpt();
+        boolean showCost =
+                (rawModelState == null || !rawModelState.chatGpt() && !modelUnavailable)
+                        || firstGuide.showingStep(2);
         float costX = END - 62 - (showCost ? width(cost, 12) + 4 : 0);
         float modelWidth = modelState == null ? 0 : modelPicker.triggerWidth(draw, modelState);
         float pickerX = costX - modelWidth - (modelState != null && showCost ? 9 : 0);
-        editorX = X + 53;
+        editorX = X + 55;
         editorW = pickerX - editorX - 12;
         HubDraw renderer = draw;
-        HubTextEditor.Measurer measure =
-                value -> references.line(renderer, value, 15, 0, 0, 0, false, 0, 0);
+        HubTextEditor.Measurer measure = value -> measureLineWidth(renderer, value, 15);
         input.layout(measure, editorW, Math.max(22.5f, editorH), 22.5f);
         editorH = clamp(input.contentHeight(), 22.5f, 90);
         input.layout(measure, editorW, editorH, 22.5f);
         var waitingTurn = firstGuide.active() ? null : waiting();
         var choice = waitingTurn == null ? null : waitingTurn.itemChoice;
         boolean quickAsk = quickAskActive() && choice == null;
+        boolean showDockStatus =
+                modelUnavailable && !model.busy() && !firstGuide.active() && waitingTurn == null;
+        float statusH = showDockStatus ? DOCK_STATUS_H : 0f;
         float composeH =
                 choice == null
                         ? (quickAsk ? QUICK_TOP_H + composerHeight() : composerHeight())
                         : 101 + choice.getAsJsonArray("options").size() * 44;
-        float dockH = composeH + 45.8f;
+        float dockH = composeH + 34f + statusH;
         boolean empty = empty();
         if (empty != emptyBefore) {
             emptyBefore = empty;
@@ -1252,6 +1353,7 @@ public final class WzPage implements HubExternalPage {
                 quickAsk
                         ? bottom
                         : (empty ? mix(bottom, middle, motion) : mix(middle, bottom, motion));
+        dockCardTop = dockY + statusH;
         if (empty) {
             if (winter != null) winter.landing(draw, 1, TOP, 1258, BOTTOM - TOP);
             drawLanding();
@@ -1301,7 +1403,7 @@ public final class WzPage implements HubExternalPage {
             return;
         }
         if (picker.open) references.beginFrame();
-        drawComposer(usage, cost, costX, modelState, pickerX, modelWidth);
+        drawComposer(usage, cost, costX, modelState, pickerX, modelWidth, showDockStatus, showCost);
         if (picker.open) drawPicker();
         boolean guideTools = firstGuide.showingStep(3);
         tools.drawMenu(
@@ -1326,7 +1428,18 @@ public final class WzPage implements HubExternalPage {
         }
         if (modelState != null)
             modelPicker.drawMenu(
-                    draw, this::hit, modelState, mx, my, focus, ink, muted, blue, rule, solidPaper);
+                    draw,
+                    this::hit,
+                    modelState,
+                    empty && !quickAsk,
+                    mx,
+                    my,
+                    focus,
+                    ink,
+                    muted,
+                    blue,
+                    rule,
+                    solidPaper);
     }
 
     private void drawItemChoice(WzConversation.Turn turn, float height) {
@@ -1357,7 +1470,7 @@ public final class WzPage implements HubExternalPage {
             draw.strokeRoundRect(X + 12, y, W - 24, 40, 8, 1, selected ? blue : rule);
             var stack = HubWenzhouAnswer.stack(option);
             if (!stack.isEmpty()) {
-                references.icon(stack, X + 25, y + 8, 24, X + 49, y, y + 40);
+                references.icon(stack, X + 22, y + 5, 30, 24, X + 52, y, y + 40);
                 name =
                         net.minecraft.ChatFormatting.stripFormatting(
                                 stack.getHoverName().getString());
@@ -1391,7 +1504,11 @@ public final class WzPage implements HubExternalPage {
                                         turn, this::openPicker, host::feedbackError),
                 false);
         drawQuota(y + 16);
-        boolean ready = turn.selectedOption >= 0 && !model.busy() && !model.quotaExhausted();
+        boolean ready =
+                turn.selectedOption >= 0
+                        && !model.busy()
+                        && !model.quotaExhausted()
+                        && !model.modelUnavailable();
         draw.roundRect(END - 77, y, 62, 32, 9, alpha(blue, ready ? 1 : .32f));
         center("发送", END - 46, y + 21, 13, winter != null ? winter.sheet() : 0xffffffff, true);
         if (ready)
@@ -1416,6 +1533,8 @@ public final class WzPage implements HubExternalPage {
     }
 
     private void toggleReferenceTools() {
+        settings = false;
+        usageOpen = quotaOpen = false;
         picker.open = false;
         modelPicker.close();
         tools.toggle();
@@ -1423,6 +1542,8 @@ public final class WzPage implements HubExternalPage {
     }
 
     private void openPicker() {
+        settings = false;
+        usageOpen = quotaOpen = false;
         tools.close();
         modelPicker.close();
         picker.show();
@@ -1451,14 +1572,22 @@ public final class WzPage implements HubExternalPage {
                 && !history
                 && !firstGuide.active()
                 && waiting() == null
-                && model.granted
+                && !model.writing
+                && model.entry()
                 && model.blockReferences;
     }
 
     boolean prepareWorldBlockFromGame() {
         refresh();
+        return prepareWorldBlockFromGameLocal();
+    }
+
+    boolean prepareWorldBlockFromGameLocal() {
         if (!worldBlockAvailable()) return false;
-        if (!active) openEntry();
+        if (!active) {
+            openEntry();
+            if (!active) return false;
+        }
         tools.close();
         picker.open = false;
         input.pointerUp();
@@ -1479,6 +1608,7 @@ public final class WzPage implements HubExternalPage {
     void resumeWorldBlock() {
         guideStart = 0;
         opened = System.nanoTime();
+        if (!active) switchRoute(true, opened);
         wantFocus = true;
     }
 
@@ -1505,7 +1635,7 @@ public final class WzPage implements HubExternalPage {
     private void drawPicker() {
         picker.refresh();
         float h = SEARCH_H + WzItemSearch.ROWS * ROW_H + 8;
-        pickerY = dockY - h - 8;
+        pickerY = dockCardTop - h - 8;
 
         if (winter != null) winter.popover(draw, X, pickerY, W, h);
         else {
@@ -1542,10 +1672,10 @@ public final class WzPage implements HubExternalPage {
             if (index == picker.selected || inside(X + 4, y, W - 8, ROW_H))
                 draw.roundRect(X + 4, y, W - 8, ROW_H, 8, alpha(blue, .13f));
             references.icon(
-                    item.item().getDefaultInstance(), X + 15, y + 7, 27, X + 42, y, y + ROW_H);
-            draw.text(ellipsis(item.name(), W - 240, 14), X + 54, y + 17, 14, ink, true);
+                    item.item().getDefaultInstance(), X + 13, y + 4, 34, 28, X + 47, y, y + ROW_H);
+            draw.text(ellipsis(item.name(), W - 242, 14), X + 56, y + 17, 14, ink, true);
             draw.text(
-                    ellipsis(item.id().toString(), W - 240, 12), X + 54, y + 33, 12, muted, false);
+                    ellipsis(item.id().toString(), W - 242, 12), X + 56, y + 33, 12, muted, false);
             String mod = ellipsis(item.mod(), 166, 12);
             draw.text(mod, END - 16 - width(mod, 12), y + 24, 12, muted, false);
         }
@@ -1556,23 +1686,72 @@ public final class WzPage implements HubExternalPage {
         greetingIndex = (greetingIndex + offset) % GREETINGS.size();
     }
 
+    private void drawLandingBoat(float centerX, float topY) {
+        float boatW = 132f;
+        float boatH = boatW / 1.7f;
+        float phase =
+                reduced
+                        ? 0f
+                        : (float)
+                                (0.5
+                                        - 0.5
+                                                * Math.cos(
+                                                        (now % 5_400_000_000L)
+                                                                * 2.0
+                                                                * Math.PI
+                                                                / 5_400_000_000.0));
+        float angle = reduced ? 0f : mix(-1.5f, 1.5f, phase);
+        float bob = reduced ? 0f : -3f * phase;
+        float rippleScale = reduced ? 1f : mix(0.84f, 1.06f, phase);
+        float rippleAlpha = reduced ? 0.42f : mix(0.42f, 0.23f, phase);
+        draw.save();
+        try {
+            float pivotX = centerX;
+            float pivotY = topY + boatH * 0.83f;
+            draw.translate(pivotX, pivotY + bob);
+            if (angle != 0f) draw.canvas().rotate(angle);
+            WzArtwork.boat(draw, -boatW * 0.5f, -boatH * 0.83f, boatW);
+        } finally {
+            draw.restore();
+        }
+        float rippleHalf = 54f * rippleScale;
+        float rippleTop = topY + boatH - 1f;
+        try (Paint paint =
+                new Paint()
+                        .setAntiAlias(true)
+                        .setMode(PaintMode.STROKE)
+                        .setStrokeWidth(1.5f)
+                        .setColor(alpha(blue, rippleAlpha))) {
+            draw.canvas()
+                    .drawArc(
+                            centerX - rippleHalf,
+                            rippleTop,
+                            centerX + rippleHalf,
+                            rippleTop + 10f,
+                            18f,
+                            144f,
+                            false,
+                            paint);
+        }
+    }
+
     private void drawLanding() {
         railH = scroll = maxScroll = 0;
         if (quickAskActive()) {
             float availH = Math.max(150f, dockY - TOP);
-            float boatY = TOP + Math.max(24f, (availH - 122f) / 2f + 26f);
-            WzArtwork.boat(draw, 560, boatY, 140);
+            float boatY = TOP + Math.max(24f, (availH - 122f) / 2f + 22f);
+            drawLandingBoat(630f, boatY);
             String message =
                     quickAskItem.name().codePointCount(0, quickAskItem.name().length()) > 8
                             ? "想了解这件物品什么？"
                             : "想了解「" + quickAskItem.name() + "」什么？";
-            float y = boatY + 118.3f;
+            float y = boatY + 114f;
             if (winter != null)
                 heading(message, 630 - draw.textWidthSerif(message, 25, true) / 2, y, 25);
             else center(message, 630, y, 25, ink, true);
             return;
         }
-        WzArtwork.boat(draw, 560, dockY - 151.6f, 140);
+        drawLandingBoat(630f, dockY - 148f);
         String message = GREETINGS.get(greetingIndex);
         float y = dockY - 33.3f;
         if (winter != null)
@@ -1583,6 +1762,7 @@ public final class WzPage implements HubExternalPage {
     private void clearChatLayouts() {
         turnLayouts.clear();
         deleteAnimations.clear();
+        clearWidthCache();
         measuredDraw = historyDraw = null;
         measuredHistory = null;
         measuredHistorySize = -1;
@@ -1657,16 +1837,14 @@ public final class WzPage implements HubExternalPage {
     }
 
     private TurnLayout measureQuestion(WzConversation.Turn turn) {
+        HubDraw renderer = draw;
         String display = references.decode(turn.question);
         float longest = 0;
         for (String line : display.split("\n", -1))
-            longest = Math.max(longest, references.line(draw, line, 14, 0, 0, 0, false, 0, 0));
+            longest = Math.max(longest, measureLineWidth(renderer, line, 14));
         float questionWidth = clamp(longest, 1, W * .85f - 32);
         HubTextEditor bubble = new HubTextEditor(true, 65536);
-        bubble.layout(
-                value -> references.line(draw, value, 14, 0, 0, 0, false, 0, 0),
-                questionWidth,
-                21.7f);
+        bubble.layout(value -> measureLineWidth(renderer, value, 14), questionWidth, 21.7f);
         bubble.setText(display);
         return new TurnLayout(bubble.lines(), questionWidth, turn.open);
     }
@@ -1907,24 +2085,55 @@ public final class WzPage implements HubExternalPage {
             float costX,
             WzModelPicker.State modelState,
             float pickerX,
-            float modelWidth) {
-        boolean waiting = waiting() != null,
-                canSend =
-                        !model.busy()
-                                && !model.quotaExhausted()
-                                && !waiting
-                                && !input.text().isBlank();
+            float modelWidth,
+            boolean showDockStatus,
+            boolean showCost) {
+        boolean waiting = waiting() != null;
+        boolean modelBlocked = model.askBlockedByModel(waiting());
+        boolean canSend =
+                !model.busy()
+                        && !model.quotaExhausted()
+                        && !modelBlocked
+                        && !waiting
+                        && !input.text().isBlank();
         boolean quickAsk = quickAskActive();
+        float cardTop = dockCardTop;
+        if (showDockStatus && modelState != null) {
+            String issue = modelState.unavailableNotice();
+            String switchLabel = "切换到 DeepSeek";
+            float issueW = width(issue, 13);
+            float switchW = width(switchLabel, 13);
+            float totalW = issueW + 12f + switchW;
+            float statusX = 630f - totalW * 0.5f;
+            float statusBaseline = dockY + 15f;
+            draw.text(issue, statusX, statusBaseline, 13, muted, false);
+            float btnX = statusX + issueW + 12f;
+            String switchId = "wz-switch-deepseek";
+            boolean hovered = inside(btnX - 3, dockY, switchW + 6, 22) || switchId.equals(focus);
+            draw.text(switchLabel, btnX, statusBaseline, 13, blue, false);
+            if (hovered)
+                draw.line(btnX, statusBaseline + 2, btnX + switchW, statusBaseline + 2, 1, blue);
+            hit(
+                    switchId,
+                    switchLabel,
+                    btnX - 3,
+                    dockY,
+                    switchW + 6,
+                    22,
+                    () -> {
+                        modelPicker.close();
+                        model.setModel(WzModelPicker.DEEPSEEK, null, host::feedbackError);
+                    });
+        }
         float inputH = composerHeight();
         float h = quickAsk ? QUICK_TOP_H + inputH : inputH;
-        float inputTop = quickAsk ? dockY + QUICK_TOP_H : dockY;
+        float inputTop = quickAsk ? cardTop + QUICK_TOP_H : cardTop;
         float mid = inputTop + inputH / 2;
-        boolean showCost = modelState == null || !modelState.chatGpt();
         float costW = showCost ? width(cost, 12) + 4 : 0;
         boolean guideCost = showCost && firstGuide.showingStep(2);
-        if (firstGuide.showingStep(1)) firstGuide.include(X, dockY, W, h);
+        if (firstGuide.showingStep(1)) firstGuide.include(X, cardTop, W, h);
         if (guideCost) firstGuide.include(costX, mid - 15, costW, 30);
-        if (!showCost && firstGuide.showingStep(2))
+        if (!showCost && firstGuide.showingStep(2) && modelState != null)
             firstGuide.include(pickerX, mid - 15, modelWidth, 30);
         boolean focused =
                 firstGuide.showingStep(1)
@@ -1935,26 +2144,33 @@ public final class WzPage implements HubExternalPage {
                         || "wz-send".equals(focus)
                         || "wz-stop".equals(focus);
         if (winter != null) {
-            draw.roundRect(X, dockY + 4, W, h, 14, rule);
-            draw.roundRect(X, dockY + 3, W, h, 14, winter.soft());
-            draw.roundRect(X, dockY, W, h, 14, paper);
-            draw.strokeRoundRect(X + .5f, dockY + .5f, W - 1, h - 1, 13.5f, 1, rule);
+            draw.roundRect(X, cardTop + 4, W, h, 14, rule);
+            draw.roundRect(X, cardTop + 3, W, h, 14, winter.soft());
+            draw.roundRect(X, cardTop, W, h, 14, paper);
+            draw.strokeRoundRect(
+                    X + .5f,
+                    cardTop + .5f,
+                    W - 1,
+                    h - 1,
+                    13.5f,
+                    1,
+                    focused ? mixColor(rule, blue, .58f) : rule);
         } else {
-            draw.boxShadow(X, dockY, W, h, 21, 0, 8, 28, -12, 0x2a203e61);
-            draw.roundRect(X, dockY, W, h, 21, paper);
+            draw.boxShadow(X, cardTop, W, h, 21, 0, 8, 28, -12, 0x2a203e61);
+            draw.roundRect(X, cardTop, W, h, 21, paper);
             if (focused)
                 draw.strokeRoundRect(
-                        X - 1, dockY - 1, W + 2, h + 2, 22, 2, 0x14000000 | (ink & 0xffffff));
+                        X - 1, cardTop - 1, W + 2, h + 2, 22, 2, 0x14000000 | (ink & 0xffffff));
             int border = focused ? (dark ? 0xff979eb1 : 0xff798397) : rule;
-            draw.strokeRoundRect(X + .5f, dockY + .5f, W - 1, h - 1, 20.5f, 1, border);
+            draw.strokeRoundRect(X + .5f, cardTop + .5f, W - 1, h - 1, 20.5f, 1, border);
         }
         if (quickAsk) {
-            drawQuickAskHeaderAndPresets(inputTop);
+            drawQuickAskHeaderAndPresets(cardTop, inputTop);
         }
         tools.drawTrigger(
                 draw,
                 X + 6,
-                mid - 17,
+                mid - 18,
                 !waiting,
                 firstGuide.showingStep(3),
                 firstGuide.active() ? Float.NaN : mx,
@@ -1970,13 +2186,17 @@ public final class WzPage implements HubExternalPage {
         draw.clipRoundRect(editorX, editorY, editorW, editorH, 0);
         if (input.text().isEmpty() || waiting) {
             String placeholder =
-                    model.quotaExhausted(waiting())
-                            ? (model.activeQuota(waiting()) == model.quota
-                                    ? "本周额度已用完"
-                                    : "Terra 美元额度已用完")
-                            : waiting
-                                    ? "请选择如何继续这次提问"
-                                    : quickAsk ? "对该物品进行提问..." : empty() ? "想在旅途中弄清什么？" : "接着问问舟…";
+                    modelBlocked
+                            ? "上次使用的模型已不可用，请切换模型"
+                            : model.quotaExhausted(waiting())
+                                    ? (model.activeQuota(waiting()) == model.quota
+                                            ? "本周额度已用完"
+                                            : "Terra 美元额度已用完")
+                                    : waiting
+                                            ? "请选择如何继续这次提问"
+                                            : quickAsk
+                                                    ? "对该物品进行提问..."
+                                                    : empty() ? "想在旅途中弄清什么？" : "接着问问舟…";
             draw.text(placeholder, editorX, editorY + 17, 15, muted, false);
         } else {
             if (INPUT.equals(focus))
@@ -1987,17 +2207,20 @@ public final class WzPage implements HubExternalPage {
                             rect.width(),
                             rect.height(),
                             selectionColor());
-            for (HubTextEditor.Line line : input.lines())
+            for (HubTextEditor.Line line : input.lines()) {
+                float lineTop = editorY + line.y() - input.scrollY();
+                if (lineTop + 24f <= editorY || lineTop - 2f >= editorY + editorH) continue;
                 references.line(
                         draw,
                         line.text(),
                         15,
                         editorX - input.scrollX(),
-                        editorY + line.y() - input.scrollY() + 17,
+                        lineTop + 17,
                         ink,
                         true,
                         editorY,
                         editorY + editorH);
+            }
         }
         if (INPUT.equals(focus) && !waiting && (reduced || now / 500_000_000L % 2 == 0)) {
             HubTextEditor.Rect caret = input.caretRect();
@@ -2021,22 +2244,29 @@ public final class WzPage implements HubExternalPage {
                     rule,
                     !waiting && !model.busy() && !firstGuide.active(),
                     this::toggleModelPicker);
+        float usageTipX = Math.max(16f, costX + costW + 4f - USAGE_TIP_W);
         if (showCost) {
-            boolean onCost = guideCost || inside(costX, mid - 15, costW, 30) || COST.equals(focus);
+            boolean blockedByOverlay =
+                    firstGuide.active()
+                            || modelPicker.open()
+                            || tools.open()
+                            || picker.open
+                            || settings;
+            boolean onCost =
+                    guideCost
+                            || !blockedByOverlay
+                                    && (inside(costX, mid - 15, costW, 30) || COST.equals(focus));
             float tipReach = usageHeight(usage) + 6;
             boolean onTip =
                     usageOpen
+                            && !blockedByOverlay
                             && inside(
-                                    costX + costW - 206,
+                                    usageTipX,
                                     inputTop - tipReach,
-                                    210,
+                                    USAGE_TIP_W,
                                     inputH / 2 + tipReach + 10);
             if (!onCost && !onTip) usageDismissed = false;
-            usageOpen =
-                    !firstGuide.active()
-                            && !modelPicker.open()
-                            && !usageDismissed
-                            && (onCost || onTip);
+            usageOpen = !blockedByOverlay && !usageDismissed && (onCost || onTip);
             draw.text(cost, costX + 2, mid + 4, 12, onCost ? ink : muted, false);
             hit(COST, usage.costLabel(), costX, mid - 15, costW, 30, () -> usageDismissed = false);
         } else usageOpen = usageDismissed = false;
@@ -2076,31 +2306,32 @@ public final class WzPage implements HubExternalPage {
                     canSend ? paper : winter != null ? alpha(muted, .74f) : muted);
             if (canSend) hit(actionId, "发送问题", sx, mid - 19, 38, 38, () -> send(input.text()));
         }
-        String bold = "换话题请新建对话。", rest = "经提醒仍反复询问无关问题，可能被限制使用问舟。";
-        float hintX = 630 - (draw.textWidth(bold, 12, true) + width(rest, 12)) / 2;
-        draw.text(bold, hintX, dockY + h + 16, 12, caution, true);
-        draw.text(rest, hintX + draw.textWidth(bold, 12, true), dockY + h + 16, 12, muted, false);
         String replay = "重看使用引导";
-        float rw = width(replay, 12), linkY = dockY + h + 20;
-        float replayX = 630 - rw / 2;
-        draw.text(replay, replayX, linkY + 13, 12, muted, false);
-        draw.line(replayX, linkY + 15, replayX + rw, linkY + 15, 1, muted);
-        if (!model.busy() && waiting() == null)
-            hit(
-                    "wz-guide-replay",
-                    replay,
-                    replayX - 3,
-                    linkY,
-                    rw + 6,
-                    18,
-                    () -> {
-                        settings = picker.open = usageOpen = quotaOpen = false;
-                        modelPicker.close();
-                        tools.close();
-                        firstGuide.open(System.nanoTime());
-                    });
+        float rw = width(replay, 12);
+        float linkY = cardTop + h + 9f;
+        float replayX;
+        if (empty()) {
+            replayX = 630f - rw * 0.5f;
+        } else {
+            String bold = "换话题请新建对话。", rest = "经提醒仍反复询问无关问题，可能被限制使用问舟。";
+            float hintX = X + 4f;
+            draw.text(bold, hintX, linkY + 13f, 12, caution, true);
+            draw.text(rest, hintX + draw.textWidth(bold, 12, true), linkY + 13f, 12, muted, false);
+            replayX = END - 4f - rw;
+        }
+        boolean replayInteractive = !model.busy() && waiting() == null;
+        boolean replayHover =
+                replayInteractive
+                        && (inside(replayX - 4, linkY, rw + 8, 20)
+                                || "wz-guide-replay".equals(focus));
+        float rh = host.wenzhouHover("wz-guide-replay", replayHover);
+        int replayColor = replayInteractive ? mixColor(muted, blue, rh) : alpha(muted, .55f);
+        draw.text(replay, replayX, linkY + 13f, 12, replayColor, false);
+        draw.line(replayX, linkY + 15.5f, replayX + rw, linkY + 15.5f, 1, alpha(replayColor, .75f));
+        if (replayInteractive)
+            hit("wz-guide-replay", replay, replayX - 4, linkY, rw + 8, 20, this::replayIntro);
         drawQuota(mid);
-        if (guideCost || usageOpen && !quotaOpen) drawUsage(usage, costX + costW - 206, mid - 22);
+        if (guideCost || usageOpen && !quotaOpen) drawUsage(usage, usageTipX, inputTop - 7);
     }
 
     private void drawQuota(float mid) {
@@ -2110,7 +2341,13 @@ public final class WzPage implements HubExternalPage {
             return;
         }
         float size = 52, x = X - size - 10, y = mid - size / 2;
-        boolean hovered = inside(x, y, size, size) || QUOTA.equals(focus);
+        boolean blockedByOverlay =
+                firstGuide.active()
+                        || modelPicker.open()
+                        || tools.open()
+                        || picker.open
+                        || settings;
+        boolean hovered = !blockedByOverlay && (inside(x, y, size, size) || QUOTA.equals(focus));
         if (measuredQuota != quota) {
             measuredQuota = quota;
             quotaTipWidth =
@@ -2124,9 +2361,9 @@ public final class WzPage implements HubExternalPage {
         float tipWidth = quotaTipWidth;
         boolean showReset = !quota.unlimited() && !quota.resetLabel().isEmpty();
         float tipHeight = showReset ? 60 : 40, tipY = y - tipHeight - 7;
-        boolean onTip = quotaOpen && inside(x, tipY, tipWidth, tipHeight + 7);
+        boolean onTip = quotaOpen && !blockedByOverlay && inside(x, tipY, tipWidth, tipHeight + 7);
         if (!hovered && !onTip) quotaDismissed = false;
-        quotaOpen = !quotaDismissed && (hovered || onTip);
+        quotaOpen = !blockedByOverlay && !quotaDismissed && (hovered || onTip);
         draw.boxShadow(x, y, size, size, 17, 0, 6, 20, -9, 0x2a203e61);
         draw.roundRect(x, y, size, size, 17, paper);
         draw.strokeRoundRect(
@@ -2158,24 +2395,25 @@ public final class WzPage implements HubExternalPage {
 
     private void drawUsage(WzUsage usage, float x, float bottom) {
         float h = usageHeight(usage), y = bottom - h;
-        if (firstGuide.showingStep(2)) firstGuide.include(x, y, 210, h);
-        if (winter != null) winter.popover(draw, x, y, 210, h);
+        if (firstGuide.showingStep(2)) firstGuide.include(x, y, USAGE_TIP_W, h);
+        if (winter != null) winter.popover(draw, x, y, USAGE_TIP_W, h);
         else {
-            draw.boxShadow(x, y, 210, h, 14, 0, 8, 24, -5, 0x28152541);
-            draw.roundRect(x, y, 210, h, 14, solidPaper);
-            draw.strokeRoundRect(x + .5f, y + .5f, 209, h - 1, 13.5f, 1, rule);
+            draw.boxShadow(x, y, USAGE_TIP_W, h, 14, 0, 8, 24, -5, 0x28152541);
+            draw.roundRect(x, y, USAGE_TIP_W, h, 14, solidPaper);
+            draw.strokeRoundRect(x + .5f, y + .5f, USAGE_TIP_W - 1, h - 1, 13.5f, 1, rule);
         }
-        draw.text("本对话用量", x + 15, y + 25, 13, ink, true);
+        draw.text(usage.title(), x + 15, y + 25, 13, ink, true);
         y += 34;
+        float rightEdge = x + USAGE_TIP_W - 15;
         for (int i = 0; i < usage.rows().size(); i++) {
             WzUsage.Row row = usage.rows().get(i);
             if (i == 5) {
                 y += 5;
-                draw.line(x + 15, y - 2, x + 195, y - 2, 1, rule);
+                draw.line(x + 15, y - 2, rightEdge, y - 2, 1, rule);
                 y += 3;
             }
             draw.text(row.label(), x + 15, y + 17, 12, muted, false);
-            draw.text(row.value(), x + 195 - width(row.value(), 12), y + 17, 12, ink, false);
+            draw.text(row.value(), rightEdge - width(row.value(), 12), y + 17, 12, ink, false);
             y += 20.4f;
         }
         if (!usage.note().isEmpty()) draw.text(usage.note(), x + 15, y + 14, 11, muted, false);
@@ -2440,22 +2678,92 @@ public final class WzPage implements HubExternalPage {
     }
 
     private List<HubTextEditor.Line> lines(String text, float width, float size, float lineHeight) {
-        wrapper.layout(value -> width(value, size), width, lineHeight);
+        HubDraw renderer = draw;
+        wrapper.layout(value -> width(renderer, value, size), width, lineHeight);
         wrapper.setText(text);
 
         return wrapper.lines();
     }
 
     private String ellipsis(String text, float available, float size) {
-        if (width(text, size) <= available) return text;
-        int end = text.length();
-        while (end > 0 && width(text.substring(0, end) + "…", size) > available)
-            end = text.offsetByCodePoints(end, -1);
-        return end == 0 ? "" : text.substring(0, end) + "…";
+        return ellipsis(draw, text, available, size);
+    }
+
+    String ellipsis(HubDraw renderer, String text, float available, float size) {
+        if (text == null || text.isEmpty() || available <= 0) return "";
+        if (width(renderer, text, size) <= available) return text;
+        int len = text.length();
+        int[] ends = new int[text.codePointCount(0, len) + 1];
+        int count = 0;
+        for (int offset = 0; offset < len; ) {
+            offset += Character.charCount(text.codePointAt(offset));
+            ends[++count] = offset;
+        }
+        int lo = 1, hi = count, best = 0;
+        while (lo <= hi) {
+            int mid = (lo + hi) >>> 1;
+            if (width(renderer, text.substring(0, ends[mid]) + "…", size) <= available) {
+                best = mid;
+                lo = mid + 1;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        return best == 0 ? "" : text.substring(0, ends[best]) + "…";
+    }
+
+    float measureLineWidth(HubDraw renderer, String value, float size) {
+        if (value == null || value.isEmpty()) return 0;
+        if (containsInlineToken(value))
+            return references.line(renderer, value, size, 0, 0, 0, false, 0, 0);
+        return width(renderer, value, size);
+    }
+
+    static boolean containsInlineToken(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            char ch = value.charAt(i);
+            if (ch >= '\uDB80' && ch <= '\uDBFF') return true;
+        }
+        return false;
     }
 
     private float width(String value, float size) {
-        return draw.textWidth(value, size, false);
+        return width(draw, value, size);
+    }
+
+    float width(HubDraw renderer, String value, float size) {
+        if (value == null || value.isEmpty()) return 0;
+        if (widthCacheDraw != renderer) {
+            clearWidthCache();
+            widthCacheDraw = renderer;
+        }
+        if (value.length() > WIDTH_CACHE_MAX_KEY_CHARS) {
+            return renderer.textWidth(value, size, false);
+        }
+        WidthKey key = new WidthKey(Float.floatToRawIntBits(size), value);
+        Float cached = widthCache.get(key);
+        if (cached != null) return cached;
+        float measured = renderer.textWidth(value, size, false);
+        widthCache.put(key, measured);
+        widthCacheChars += value.length();
+        if (widthCache.size() > WIDTH_CACHE_MAX_ENTRIES
+                || widthCacheChars > WIDTH_CACHE_MAX_TOTAL_CHARS) {
+            var it = widthCache.entrySet().iterator();
+            while (it.hasNext()
+                    && (widthCache.size() > WIDTH_CACHE_MAX_ENTRIES
+                            || widthCacheChars > WIDTH_CACHE_MAX_TOTAL_CHARS)) {
+                WidthKey evicted = it.next().getKey();
+                widthCacheChars -= evicted.text().length();
+                it.remove();
+            }
+        }
+        return measured;
+    }
+
+    private void clearWidthCache() {
+        widthCache.clear();
+        widthCacheChars = 0;
+        widthCacheDraw = null;
     }
 
     private void center(String text, float x, float y, float size, int color, boolean bold) {
@@ -2473,13 +2781,16 @@ public final class WzPage implements HubExternalPage {
     }
 
     private void toggleModelPicker() {
-        if (!active || history || firstGuide.active() || waiting() != null) return;
+        var state = visibleModelState();
+        if (!active || history || firstGuide.active() || waiting() != null || state == null) return;
+        settings = false;
+        usageOpen = quotaOpen = false;
         picker.open = false;
         tools.close();
-        modelPicker.toggle(model.modelPicker());
+        modelPicker.toggle(state);
     }
 
-    private void drawQuickAskHeaderAndPresets(float inputTop) {
+    private void drawQuickAskHeaderAndPresets(float cardTop, float inputTop) {
         QuickAskItem item = quickAskItem;
         if (item == null) return;
         float topRadius = winter != null ? 13f : 20f;
@@ -2489,29 +2800,30 @@ public final class WzPage implements HubExternalPage {
             draw.canvas()
                     .drawRRect(
                             RRect.makeComplexXYWH(
-                                    X + 1, dockY + 1, W - 2, QUICK_CONTEXT_H - 1, topCorners),
+                                    X + 1, cardTop + 1, W - 2, QUICK_CONTEXT_H - 1, topCorners),
                             paint);
         }
         draw.line(
                 X + 1,
-                dockY + QUICK_CONTEXT_H,
+                cardTop + QUICK_CONTEXT_H,
                 END - 1,
-                dockY + QUICK_CONTEXT_H,
+                cardTop + QUICK_CONTEXT_H,
                 1,
                 winter != null ? rule : alpha(rule, .55f));
         if (!settings) {
-            references.icon(item.stack(), X + 18, dockY + 10, 20, X + 38, dockY + 6, dockY + 34);
+            references.icon(
+                    item.stack(), X + 16, cardTop + 7, 26, 20, X + 42, cardTop + 4, cardTop + 36);
         }
-        String nameLabel = ellipsis(item.name(), W - 220, 13);
+        String nameLabel = ellipsis(item.name(), W - 224, 13);
         float nameW = draw.textWidth(nameLabel, 13, true);
-        draw.text(nameLabel, X + 46, dockY + 25, 13, ink, true);
-        float idX = X + 54 + nameW;
+        draw.text(nameLabel, X + 48, cardTop + 25, 13, ink, true);
+        float idX = X + 56 + nameW;
         float idAvail = (END - 42) - idX;
         if (idAvail > 24) {
             draw.text(
                     ellipsis(item.id().toString(), idAvail, 11.5f),
                     idX,
-                    dockY + 24.5f,
+                    cardTop + 24.5f,
                     11.5f,
                     muted,
                     false);
@@ -2519,15 +2831,15 @@ public final class WzPage implements HubExternalPage {
         boolean popupOpen = tools.open() || modelPicker.open();
         String dismissId = "wz-quick-dismiss";
         boolean dismissHover =
-                !popupOpen && (inside(END - 36, dockY + 8, 24, 24) || dismissId.equals(focus));
+                !popupOpen && (inside(END - 36, cardTop + 8, 24, 24) || dismissId.equals(focus));
         float dh = host.wenzhouHover(dismissId, dismissHover);
-        if (dh > 0) draw.roundRect(END - 36, dockY + 8, 24, 24, 7, alpha(ink, .08f * dh));
-        WzGlyph.draw(draw, "close", END - 31, dockY + 13, 14, mixColor(muted, ink, dh));
+        if (dh > 0) draw.roundRect(END - 36, cardTop + 8, 24, 24, 7, alpha(ink, .08f * dh));
+        WzGlyph.draw(draw, "close", END - 31, cardTop + 13, 14, mixColor(muted, ink, dh));
         hit(
                 dismissId,
                 "切回常规提问",
                 END - 36,
-                dockY + 8,
+                cardTop + 8,
                 24,
                 24,
                 () -> {
@@ -2535,11 +2847,11 @@ public final class WzPage implements HubExternalPage {
                     paneChanged = layoutChanged = System.nanoTime();
                 });
 
-        boolean enabled = !model.busy() && !model.quotaExhausted();
+        boolean enabled = !model.busy() && !model.quotaExhausted() && !model.modelUnavailable();
         float rowRadius = winter != null ? 8f : 10f;
         for (int i = 0; i < QUICK_ASK_PRESETS.length; i++) {
             String preset = QUICK_ASK_PRESETS[i];
-            float rowY = dockY + QUICK_CONTEXT_H + QUICK_LIST_PAD + i * QUICK_ROW_H;
+            float rowY = cardTop + QUICK_CONTEXT_H + QUICK_LIST_PAD + i * QUICK_ROW_H;
             String rowId = "wz-quick-preset-" + i;
             boolean hovered =
                     enabled
@@ -2572,6 +2884,10 @@ public final class WzPage implements HubExternalPage {
     private void sendQuickAskPreset(String preset) {
         QuickAskItem item = quickAskItem;
         if (item == null) return;
+        if (model.modelUnavailable()) {
+            host.feedback("上次使用的模型已不可用，请先切换模型。");
+            return;
+        }
         if (model.quotaExhausted()) {
             host.feedback(
                     model.terraSelected()
@@ -2605,6 +2921,10 @@ public final class WzPage implements HubExternalPage {
             host.feedback("一条消息最多可以引用 " + WzBlockReference.PER_QUESTION + " 个世界方块。");
             return;
         }
+        if (model.modelUnavailable()) {
+            host.feedback("上次使用的模型已不可用，请先切换模型。");
+            return;
+        }
         if (model.quotaExhausted()) {
             host.feedback(
                     model.terraSelected()
@@ -2625,7 +2945,10 @@ public final class WzPage implements HubExternalPage {
 
     private void resolveTopic(boolean startNew) {
         WzConversation.Turn turn = waiting();
-        if (turn == null || model.busy() || model.quotaExhausted(turn)) return;
+        if (turn == null
+                || model.busy()
+                || model.quotaExhausted(turn)
+                || model.askBlockedByModel(turn)) return;
         pinned = wantFocus = true;
         model.ask(turn.question, true, startNew);
     }
@@ -2731,7 +3054,7 @@ public final class WzPage implements HubExternalPage {
     public boolean scroll(float x, float y, double amount) {
         if (settings || firstGuide.active()) return true;
         float[] point = local(x, y);
-        var state = model.modelPicker();
+        var state = visibleModelState();
         if (state != null && modelPicker.scroll(point[0], point[1], amount, state)) return true;
         if (picker.open) {
             picker.move((int) -Math.signum(amount));
@@ -2775,7 +3098,7 @@ public final class WzPage implements HubExternalPage {
         }
         if (tools.open() && !tools.contains(p[0], p[1])) tools.close();
         if (picker.open) {
-            if (p[0] >= X && p[0] < END && p[1] >= pickerY && p[1] < dockY - 8) {
+            if (p[0] >= X && p[0] < END && p[1] >= pickerY && p[1] < dockCardTop - 8) {
                 float rowY = p[1] - pickerY - SEARCH_H - 4;
                 if (rowY >= 0 && rowY < WzItemSearch.ROWS * ROW_H)
                     insertItem(picker.first + (int) (rowY / ROW_H));
@@ -2915,7 +3238,7 @@ public final class WzPage implements HubExternalPage {
             firstGuide.key(key, mods, focused, System.nanoTime());
             return true;
         }
-        var state = model.modelPicker();
+        var state = visibleModelState();
         if (state != null && modelPicker.open() && modelPicker.focused(focused)) {
             if (key == GLFW.GLFW_KEY_ESCAPE) return escape();
             if (key == GLFW.GLFW_KEY_TAB) {

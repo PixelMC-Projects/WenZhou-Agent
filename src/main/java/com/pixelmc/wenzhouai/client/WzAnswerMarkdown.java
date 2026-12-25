@@ -88,7 +88,7 @@ final class WzAnswerMarkdown {
                         var run = runs.get(j);
                         if (run.item() == null) continue;
                         String label = run.text();
-                        while (!label.isEmpty() && 22 + draw.textWidth(label+"…",size,run.bold()) > colWidth-6)
+                        while (!label.isEmpty() && WzParagraph.ITEM_ADVANCE + draw.textWidth(label+"…",size,run.bold()) > colWidth-6)
                             label = label.substring(0,label.offsetByCodePoints(label.length(),-1));
                         if (!label.equals(run.text()))
                             runs.set(j,new WzParagraph.Run(label+"…",run.bold(),run.muted(),run.link(),run.item()));

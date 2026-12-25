@@ -31,7 +31,14 @@ final class WzInlineItems {
     private final Map<ResourceLocation, ItemStack> stacks = new HashMap<>();
 
     private record Icon(
-            ItemStack stack, float x, float y, float size, float right, float top, float bottom) {}
+            ItemStack stack,
+            float x,
+            float y,
+            float size,
+            float blockSize,
+            float right,
+            float top,
+            float bottom) {}
 
     private final List<Icon> icons = new ArrayList<>();
 
@@ -144,8 +151,20 @@ final class WzInlineItems {
     }
 
     void icon(ItemStack stack, float x, float y, float size, float right, float top, float bottom) {
+        icon(stack, x, y, size, size, right, top, bottom);
+    }
+
+    void icon(
+            ItemStack stack,
+            float x,
+            float y,
+            float size,
+            float blockSize,
+            float right,
+            float top,
+            float bottom) {
         if (y < bottom && y + size > top)
-            icons.add(new Icon(stack, x, y, size, right, top, bottom));
+            icons.add(new Icon(stack, x, y, size, blockSize, right, top, bottom));
     }
 
     float line(
@@ -160,6 +179,7 @@ final class WzInlineItems {
             float bottom) {
         float start = x;
         int from = 0;
+        float itemSlot = size + 4f;
         for (int i = 0; !items.isEmpty() && i < text.length(); ) {
             int cp = text.codePointAt(i);
             int end = i + Character.charCount(cp);
@@ -170,13 +190,16 @@ final class WzInlineItems {
                 x += draw.textWidth(before, size, false);
                 ItemStack stack = stack(ref);
                 String name = name(ref, stack);
-                float width = size + 4 + draw.textWidth(name, size, false);
+                float width = itemSlot + 4 + draw.textWidth(name, size, false);
                 if (paint) {
                     int color = (ink & 0xff000000) | (draw.dark() ? 0xc9a7ff : 0x007b91);
                     if (stack.isEmpty() && ref.block != null)
-                        WzGlyph.draw(draw, "select-block", x, baseline - size + 2, size, color);
-                    else icon(stack, x, baseline - size + 2, size, x + width, top, bottom);
-                    draw.text(name, x + size + 3, baseline, size, color, false);
+                        WzGlyph.draw(draw, "select-block", x + 2f, baseline - size + 2, size, color);
+                    else {
+                        float iconY = baseline - size + 2 - (itemSlot - size) * 0.5f;
+                        icon(stack, x, iconY, itemSlot, size, x + width, top, bottom);
+                    }
+                    draw.text(name, x + itemSlot + 3, baseline, size, color, false);
                 }
                 x += width;
                 from = end;
@@ -196,14 +219,19 @@ final class WzInlineItems {
             int top = (int) Math.floor(oy + Math.max(icon.y, icon.top) * sy);
             int bottom = (int) Math.ceil(oy + Math.min(icon.y + icon.size, icon.bottom) * sy);
             g.enableScissor(left, top, right, bottom);
-            g.pose().pushPose();
             try {
-                g.pose().translate(ox + icon.x * sx, oy + icon.y * sy, 0);
-                g.pose().scale(icon.size * sx / 16, icon.size * sy / 16, 1);
-                g.renderItem(icon.stack, 0, 0);
-                g.flush();
+                WzItemIconLayout.renderItem(
+                        g,
+                        icon.stack,
+                        ox,
+                        oy,
+                        sx,
+                        sy,
+                        icon.x,
+                        icon.y,
+                        icon.size,
+                        icon.blockSize);
             } finally {
-                g.pose().popPose();
                 g.disableScissor();
             }
             if (mx >= left && mx < right && my >= top && my < bottom) hover = icon;

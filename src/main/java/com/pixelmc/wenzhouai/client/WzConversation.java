@@ -269,6 +269,16 @@ final class WzConversation {
         return modelPicker != null && modelPicker.terra();
     }
 
+    boolean modelUnavailable() {
+        return modelPicker != null && modelPicker.selectedUnavailable();
+    }
+
+    boolean askBlockedByModel(Turn waiting) {
+        if (!modelUnavailable()) return false;
+        if (waiting == null || waiting.modelSelection.isEmpty()) return true;
+        return modelPicker.selected().id().equals(waiting.modelSelection.split("/", 2)[0]);
+    }
+
     WzQuota activeQuota(Turn turn) {
         String id =
                 turn == null || turn.modelSelection.isEmpty()
@@ -853,6 +863,7 @@ final class WzConversation {
         Turn waiting = topicConfirmed && !turns.isEmpty() ? turns.get(turns.size() - 1) : null;
         if (busy()
                 || quotaExhausted(waiting)
+                || askBlockedByModel(waiting)
                 || !granted
                 || question.isBlank()
                 || waiting != null && waiting.topicToken.isEmpty()) return;
@@ -998,8 +1009,24 @@ final class WzConversation {
         return true;
     }
 
+    @FunctionalInterface
+    interface RequestTransport {
+        void send(String action, JsonObject payload, Consumer<JsonObject> then);
+    }
+
+    RequestTransport transport;
+
     void request(String action, JsonObject payload, Consumer<JsonObject> then) {
         long stamp = epoch;
+        if (transport != null) {
+            transport.send(
+                    action,
+                    payload,
+                    result -> {
+                        if (stamp == epoch) then.accept(result);
+                    });
+            return;
+        }
         Object current = connection;
         CompletableFuture<JsonObject> request = WzClient.request(action, payload);
         request.whenComplete(

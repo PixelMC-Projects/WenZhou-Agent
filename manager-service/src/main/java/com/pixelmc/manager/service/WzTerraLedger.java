@@ -56,9 +56,9 @@ public final class WzTerraLedger {
                 c,
                 """
 ALTER TABLE wz_terra_config
-  ADD COLUMN IF NOT EXISTS weekly_limit BIGINT NOT NULL DEFAULT 2000000000,
-  ADD COLUMN IF NOT EXISTS monthly_limit BIGINT NOT NULL DEFAULT 8000000000,
-  ADD COLUMN IF NOT EXISTS server_monthly_limit BIGINT NOT NULL DEFAULT 160000000000,
+  ADD COLUMN IF NOT EXISTS weekly_limit BIGINT NOT NULL DEFAULT 1000000000,
+  ADD COLUMN IF NOT EXISTS monthly_limit BIGINT NOT NULL DEFAULT 4000000000,
+  ADD COLUMN IF NOT EXISTS server_monthly_limit BIGINT NOT NULL DEFAULT 80000000000,
   ADD COLUMN IF NOT EXISTS quota_enabled BOOLEAN NOT NULL DEFAULT TRUE,
   ADD COLUMN IF NOT EXISTS server_quota_enabled BOOLEAN NOT NULL DEFAULT TRUE""");
         update(
@@ -94,7 +94,21 @@ CREATE TABLE IF NOT EXISTS wz_terra_receipts (
   reserved_nano_usd BIGINT NOT NULL, actual_nano_usd BIGINT NULL, settled_at BIGINT NULL,
   INDEX(uuid,reserved_at)
 ) ENGINE=InnoDB""");
-        update(c, "INSERT IGNORE INTO wz_terra_config(id,effort,fast) VALUES(1,'high',FALSE)");
+        update(
+                c,
+                """
+                INSERT IGNORE INTO wz_terra_config
+                  (id,effort,fast,weekly_limit,monthly_limit,server_monthly_limit)
+                VALUES(1,'high',FALSE,1000000000,4000000000,80000000000)""");
+        // Existing columns retain their old SQL defaults. Only migrate the untouched seed row.
+        update(
+                c,
+                """
+                UPDATE wz_terra_config
+                  SET weekly_limit=1000000000,monthly_limit=4000000000,
+                      server_monthly_limit=80000000000,revision=revision+1
+                  WHERE id=1 AND revision=0 AND weekly_limit=2000000000
+                    AND monthly_limit=8000000000 AND server_monthly_limit=160000000000""");
     }
 
     public JsonObject account(UUID player) throws Exception {
@@ -285,8 +299,11 @@ WHERE id=1 AND revision=?""",
 
     boolean hasReceipt(UUID operation) throws Exception {
         try (var connection = store.open()) {
-            return !rows(connection, "SELECT 1 FROM wz_terra_receipts WHERE operation_id=?",
-                    operation.toString()).isEmpty();
+            return !rows(
+                            connection,
+                            "SELECT 1 FROM wz_terra_receipts WHERE operation_id=?",
+                            operation.toString())
+                    .isEmpty();
         }
     }
 

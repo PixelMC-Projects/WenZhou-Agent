@@ -12,14 +12,15 @@ final class WzGeminiSettings {
     static final String MODEL = "gemini-helium";
     static final Set<String> LEVELS = Set.of("minimal", "low", "medium", "high", "xhigh");
     static final Config DEFAULTS =
-            new Config(false, "medium", 1, 35_000_000_000L, 500_000_000L, "0");
+            new Config(false, "medium", 1, 36_000_000_000L, 400_000_000L, 1_600_000_000L, "0");
     private static final Set<String> FIELDS =
             Set.of(
                     "enabled",
                     "thinkingLevel",
                     "billingCycleDay",
                     "monthlyBudgetNanoUsd",
-                    "dailyPlayerLimitNanoUsd",
+                    "weeklyPlayerLimitNanoUsd",
+                    "monthlyPlayerLimitNanoUsd",
                     "revision",
                     "key");
     private static final long MAX_AMOUNT = 9_007_199_254_740_991L;
@@ -28,17 +29,20 @@ final class WzGeminiSettings {
             boolean enabled,
             String level,
             int cycleDay,
-            long monthly,
-            long daily,
+            long serverMonthly,
+            long weekly,
+            long playerMonthly,
             String revision) {
         Config {
             if (!LEVELS.contains(level)
                     || cycleDay < 1
                     || cycleDay > 31
-                    || monthly < 0
-                    || monthly > MAX_AMOUNT
-                    || daily < 0
-                    || daily > MAX_AMOUNT
+                    || serverMonthly < 0
+                    || serverMonthly > MAX_AMOUNT
+                    || weekly < 0
+                    || weekly > MAX_AMOUNT
+                    || playerMonthly < 0
+                    || playerMonthly > MAX_AMOUNT
                     || revision.isBlank()) throw new IllegalArgumentException("Gemini 思考等级或预算设置无效");
         }
 
@@ -47,8 +51,9 @@ final class WzGeminiSettings {
             result.addProperty("enabled", enabled);
             result.addProperty("thinkingLevel", level);
             result.addProperty("billingCycleDay", cycleDay);
-            result.addProperty("monthlyBudgetNanoUsd", monthly);
-            result.addProperty("dailyPlayerLimitNanoUsd", daily);
+            result.addProperty("monthlyBudgetNanoUsd", serverMonthly);
+            result.addProperty("weeklyPlayerLimitNanoUsd", weekly);
+            result.addProperty("monthlyPlayerLimitNanoUsd", playerMonthly);
             result.addProperty("revision", revision);
             return result;
         }
@@ -64,7 +69,8 @@ final class WzGeminiSettings {
                     string(input, "thinkingLevel"),
                     (int) integer(input, "billingCycleDay", 31),
                     integer(input, "monthlyBudgetNanoUsd", MAX_AMOUNT),
-                    integer(input, "dailyPlayerLimitNanoUsd", MAX_AMOUNT),
+                    integer(input, "weeklyPlayerLimitNanoUsd", MAX_AMOUNT),
+                    integer(input, "monthlyPlayerLimitNanoUsd", MAX_AMOUNT),
                     revision);
         }
 
@@ -104,14 +110,27 @@ final class WzGeminiSettings {
                         !this.trialKey.isEmpty(),
                         DEFAULTS.level(),
                         DEFAULTS.cycleDay(),
-                        DEFAULTS.monthly(),
-                        DEFAULTS.daily(),
+                        DEFAULTS.serverMonthly(),
+                        DEFAULTS.weekly(),
+                        DEFAULTS.playerMonthly(),
                         "trial");
     }
 
     private static Config stored(JsonObject file) {
         if (file.size() == 0) return DEFAULTS;
         JsonObject settings = object(file, "settings");
+        // Migrate only persisted v1 data. Stale admin clients cannot write a daily policy.
+        if (settings.has("dailyPlayerLimitNanoUsd")
+                && !settings.has("weeklyPlayerLimitNanoUsd")
+                && !settings.has("monthlyPlayerLimitNanoUsd")) {
+            long daily = Config.integer(settings, "dailyPlayerLimitNanoUsd", MAX_AMOUNT);
+            long monthly = Config.integer(settings, "monthlyBudgetNanoUsd", MAX_AMOUNT);
+            settings.remove("dailyPlayerLimitNanoUsd");
+            if (daily == 500_000_000L && monthly == 35_000_000_000L)
+                settings.addProperty("monthlyBudgetNanoUsd", DEFAULTS.serverMonthly());
+            settings.addProperty("weeklyPlayerLimitNanoUsd", Math.min(daily, DEFAULTS.weekly()));
+            settings.addProperty("monthlyPlayerLimitNanoUsd", DEFAULTS.playerMonthly());
+        }
         return Config.parse(settings, string(settings, "revision"));
     }
 

@@ -313,10 +313,24 @@ public final class WzItemQuickAsk {
         ResourceLocation id = snap.id;
         frameSnapshot = null;
         lastValidSnapshot = null;
-        ClientBootstrap.openForExternal(
+        return openQuickAskViaExternal(page, stack, id, ClientBootstrap::openForExternal, true);
+    }
+
+    static boolean openQuickAskViaExternal(
+            WzPage page,
+            ItemStack stack,
+            ResourceLocation id,
+            java.util.function.Consumer<java.util.function.Consumer<HubView>> opener,
+            boolean liveRefresh) {
+        if (page == null || !page.quickAskAvailable()) return false;
+        long expectedEpoch = page.model.epoch();
+        opener.accept(
                 view -> {
-                    WzPage target = view.externalPage(WzPage.class);
-                    if (target != null) target.openQuickAsk(stack, id);
+                    WzPage target = view == null ? null : view.externalPage(WzPage.class);
+                    if (target == page && target.model.epoch() == expectedEpoch) {
+                        if (liveRefresh) target.openQuickAsk(stack, id);
+                        else target.openQuickAskLocal(stack, id);
+                    }
                 });
         return true;
     }

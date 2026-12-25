@@ -15,13 +15,16 @@ export function useGeminiSettings(current, onSave) {
   const initial = {
     revision:current?.revision, enabled:current?.enabled, thinkingLevel:current?.thinkingLevel,
     billingCycleDay:current?.billingCycleDay, monthly:inputAmount(current?.monthlyBudgetNanoUsd),
-    daily:inputAmount(current?.dailyPlayerLimitNanoUsd), key:'', remove:false,
+    weekly:inputAmount(current?.weeklyPlayerLimitNanoUsd), playerMonthly:inputAmount(current?.monthlyPlayerLimitNanoUsd),
+    key:'', remove:false,
   };
   const form = draft ?? initial;
   const conflict = form.revision !== current?.revision;
   const monthlyBudgetNanoUsd = amount(form.monthly,current?.monthlyBudgetNanoUsd);
-  const dailyPlayerLimitNanoUsd = amount(form.daily,current?.dailyPlayerLimitNanoUsd);
-  const invalid = !Number.isSafeInteger(monthlyBudgetNanoUsd) || !Number.isSafeInteger(dailyPlayerLimitNanoUsd);
+  const weeklyPlayerLimitNanoUsd = amount(form.weekly,current?.weeklyPlayerLimitNanoUsd);
+  const monthlyPlayerLimitNanoUsd = amount(form.playerMonthly,current?.monthlyPlayerLimitNanoUsd);
+  const invalid = ![monthlyBudgetNanoUsd,weeklyPlayerLimitNanoUsd,monthlyPlayerLimitNanoUsd]
+    .every(value=>Number.isSafeInteger(value) && value>=0);
   const missing = !form.remove && form.enabled && !current?.configured && !form.key.trim();
   const dirty = conflict || Object.keys(initial).some(name=>form[name] !== initial[name]);
   function edit(changes) {
@@ -30,7 +33,8 @@ export function useGeminiSettings(current, onSave) {
   }
   async function save() {
     const {revision,enabled,thinkingLevel,billingCycleDay,key,remove} = form;
-    const body = {revision,enabled:enabled && !remove,thinkingLevel,billingCycleDay,monthlyBudgetNanoUsd,dailyPlayerLimitNanoUsd};
+    const body = {revision,enabled:enabled && !remove,thinkingLevel,billingCycleDay,
+      monthlyBudgetNanoUsd,weeklyPlayerLimitNanoUsd,monthlyPlayerLimitNanoUsd};
     if (remove || key) body.key = remove ? '' : key.trim();
     await onSave(body);
     setDraft(null);
@@ -47,6 +51,8 @@ export function GeminiFields({settings,disabled}) {
     <button className="button secondary" onClick={reset}>放弃草稿并载入最新设置</button>
   </div>;
   if (current.error) return <ErrorNotice error={current.error}/>;
+  if (!Number.isSafeInteger(current.weeklyPlayerLimitNanoUsd) || !Number.isSafeInteger(current.monthlyPlayerLimitNanoUsd))
+    return <ErrorNotice error="请先更新游戏服问舟，再设置 Gemini 周限额和月限额。"/>;
   const budget = current.budget;
   return <section className="settings-section wza-gemini-settings">
     <div className="settings-section-heading"><div><h2>Gemini 接口</h2><p>使用 Google 官方模型 gemini-helium。按美元独立计费。</p></div></div>
@@ -61,7 +67,8 @@ export function GeminiFields({settings,disabled}) {
     </dl>
     <label className="form-group"><span>{current.configured?'替换 Gemini API Key':'Gemini API Key'}</span>
       <input type="password" autoComplete="new-password" value={form.key} maxLength={256}
-        disabled={disabled || form.remove} onChange={e=>edit({key:e.target.value})} placeholder="输入 Gemini API Key"/></label>
+        disabled={disabled || form.remove} onChange={e=>edit({key:e.target.value})}
+        placeholder={current.preview?'仅输入测试值，预览不会保存密钥':'输入 Gemini API Key'}/></label>
     {missing && <p className="muted">启用前请先填写 Gemini 密钥。</p>}
     {current.configured && <button className="button quiet" disabled={disabled}
       onClick={()=>edit({remove:!form.remove,key:''})}>{form.remove?'撤销移除':'移除 Gemini 密钥'}</button>}
@@ -69,10 +76,11 @@ export function GeminiFields({settings,disabled}) {
       <Select label="Gemini 账期起始日" value={String(form.billingCycleDay)} options={days}
         onChange={day=>edit({billingCycleDay:Number(day)})} disabled={disabled}/></div>
     <div className="wza-quota-controls">
+      <AmountInput label="Gemini 每人周限额" unit="USD" value={form.weekly} onChange={weekly=>edit({weekly})} disabled={disabled}/>
+      <AmountInput label="Gemini 每人月限额" unit="USD" value={form.playerMonthly} onChange={playerMonthly=>edit({playerMonthly})} disabled={disabled}/>
       <AmountInput label="Gemini 全服每期预算" unit="USD" value={form.monthly} onChange={monthly=>edit({monthly})} disabled={disabled}/>
-      <AmountInput label="Gemini 每人日限额" unit="USD" value={form.daily} onChange={daily=>edit({daily})} disabled={disabled}/>
     </div>
-    <p className="muted">{invalid?'请输入有效金额，最多保留三位小数。':'日限额于北京时间零点重置。金额为 0 时暂停请求。'}</p>
+    <p className="muted">{invalid?'请输入有效金额，最多保留三位小数。':'按北京时间计算。周限额每周一零点重置，个人月限额和全服预算在账期起始日零点重置。任一金额为 0 时暂停请求。'}</p>
     {budget && <dl className="detail-definition">
       <div><dt>本期已用</dt><dd>{usd.format(budget.spentNanoUsd/1e9)}</dd></div>
       <div><dt>本期预留</dt><dd>{usd.format(budget.pendingNanoUsd/1e9)}</dd></div>
