@@ -467,6 +467,18 @@ public final class WzKnowledgeGraph {
             ParsedQuery pq = parseQuery(catalog, term, filters);
 
             NodeLookup nodeLookup = findNodes(conn, pq);
+            if (!nodeLookup.anchored) {
+                // Strip only a trailing question, and accept the shorter form only on an exact hit.
+                String subject = QUESTION_SUFFIX.matcher(pq.cleanTerm).replaceFirst("").strip();
+                if (!subject.equals(pq.cleanTerm) && subject.length() >= 2) {
+                    ParsedQuery shorter = parseQuery(catalog, subject, filters);
+                    List<NodeRow> exact = findHardAnchorNodes(conn, shorter);
+                    if (!exact.isEmpty()) {
+                        nodeLookup = new NodeLookup(exact, true);
+                        pq = shorter;
+                    }
+                }
+            }
             List<NodeRow> matchedNodes = nodeLookup.nodes;
             List<EdgeRow> collected = new ArrayList<>();
             Set<Long> seenEdgeIds = new LinkedHashSet<>();
@@ -550,19 +562,70 @@ public final class WzKnowledgeGraph {
                 relatedNodes = findRelatedModNodes(conn, targetMod, pq, matchedNodes);
             }
 
+            // Fishing targets often belong to a different namespace than their catch rules.
+            // Merge before pagination without displacing the normal search for other intents.
+            List<EdgeRow> catches = findCatchRules(conn, term, pq);
+            Set<Long> focused = new LinkedHashSet<>();
+            for (EdgeRow row : catches) focused.add(row.edgeId);
+            if (!focused.isEmpty()) {
+                collected.removeIf(row -> focused.contains(row.edgeId));
+                collected.addAll(0, catches);
+                fallbackType = "";
+            } else if (!nodeLookup.anchored && !FISHING_INTENT.matcher(term).find()) {
+                // A rarity mentioned in a catch requirement is weaker evidence than the
+                // mechanic of the rarity itself. Keep those reverse references available.
+                collected.sort(
+                        Comparator.comparing(
+                                row ->
+                                        row.detailJson.contains("\"fish_item\"")
+                                                && row.detailJson.contains("rarity_count")));
+            }
+
+            if (catches.isEmpty() && matchedNodes.size() == 1) {
+                String target = matchedNodes.get(0).nodeId;
+                String request = term + " " + String.join(" ", filters);
+                boolean copy = request.contains("复制");
+                boolean shop = request.contains("商店") || request.contains("购买");
+                if (copy || shop) {
+                    for (EdgeRow row : collected) {
+                        if (target.equals(row.dstId)
+                                && ((copy && row.detailJson.contains("\"self_input_count\""))
+                                        || (shop && row.srcId.startsWith("shop:")))) {
+                            focused.add(row.edgeId);
+                        }
+                    }
+                    if (!focused.isEmpty()) {
+                        Set<String> targets = Set.of(target);
+                        collected.sort(
+                                Comparator.comparingInt(
+                                        row ->
+                                                isTargetOverride(row, targets)
+                                                        ? 0
+                                                        : focused.contains(row.edgeId) ? 1 : 2));
+                    }
+                }
+            }
+
             // Deduplicate repeated multi-ingredient summaries for the same recipe/mechanic.
             List<EdgeRow> deduped = deduplicateEdges(collected);
             boolean filterApplied = false;
             boolean filterFallback = false;
             List<EdgeRow> active = deduped;
             if (!filters.isEmpty() && fallbackType.isEmpty()) {
-                List<EdgeRow> narrowed = new ArrayList<>();
-                for (EdgeRow edge : deduped) {
-                    if (matchesFilters(edge, filters)) narrowed.add(edge);
+                // Keep overrides only for the target itself, never for unrelated fuzzy matches.
+                Set<String> targets = new LinkedHashSet<>();
+                if (nodeLookup.anchored || matchedNodes.size() == 1) {
+                    for (NodeRow node : matchedNodes) targets.add(node.nodeId);
                 }
-                if (!narrowed.isEmpty()) {
+                for (EdgeRow row : catches) targets.add(row.dstId);
+                List<EdgeRow> narrowed = new ArrayList<>();
+                for (EdgeRow row : deduped) {
+                    boolean match = focused.contains(row.edgeId) || matchesFilters(row, filters);
+                    if (match || isTargetOverride(row, targets)) narrowed.add(row);
+                    filterApplied |= match;
+                }
+                if (filterApplied) {
                     active = narrowed;
-                    filterApplied = true;
                 } else if (!deduped.isEmpty()) {
                     filterFallback = true;
                 }
@@ -969,8 +1032,8 @@ public final class WzKnowledgeGraph {
         String suffix = "%:" + escapeLike(path);
         String sql =
                 "SELECT node_id, node_type, COALESCE(mod_id,''), COALESCE(name_zh,''),"
-                    + " COALESCE(name_en,''), COALESCE(aliases,'') FROM nodes WHERE node_type !="
-                    + " 'mod' AND node_id LIKE ? ESCAPE '\\'"
+                        + " COALESCE(name_en,''), COALESCE(aliases,'') FROM nodes WHERE node_type !="
+                        + " 'mod' AND node_id LIKE ? ESCAPE '\\'"
                         + (modScope != null ? " AND mod_id = ?" : "")
                         + " ORDER BY CASE node_type WHEN 'entity' THEN 0 WHEN 'item' THEN 1 WHEN"
                         + " 'mechanic' THEN 2 ELSE 3 END LIMIT ?";
@@ -999,8 +1062,8 @@ public final class WzKnowledgeGraph {
         String containsPat = "%" + escapeLike(clean) + "%";
         String sql =
                 "SELECT node_id, node_type, COALESCE(mod_id,''), COALESCE(name_zh,''),"
-                    + " COALESCE(name_en,''), COALESCE(aliases,'') FROM nodes WHERE node_type !="
-                    + " 'mod' AND "
+                        + " COALESCE(name_en,''), COALESCE(aliases,'') FROM nodes WHERE node_type !="
+                        + " 'mod' AND "
                         + (strictMod && modScope != null ? "mod_id = ? AND " : "")
                         + "(name_zh = ? OR LOWER(name_en) = ? OR name_zh LIKE ? ESCAPE '\\' OR"
                         + " COALESCE(aliases,'') LIKE ? ESCAPE '\\') ORDER BY "
@@ -1724,7 +1787,9 @@ public final class WzKnowledgeGraph {
         return "CASE "
                 + "WHEN "
                 + sourceRefCol
-                + " LIKE 'server:kubejs/%' THEN 0 "
+                + " LIKE 'server:kubejs/%' OR "
+                + sourceRefCol
+                + " = 'server:config/badmobs-common.toml' THEN 0 "
                 + "WHEN "
                 + confCol
                 + " = 'llm_extracted' THEN 1 "
@@ -1747,6 +1812,86 @@ public final class WzKnowledgeGraph {
             if (seen.add(key)) out.add(e);
         }
         return out;
+    }
+
+    private static final Pattern QUESTION_SUFFIX =
+            Pattern.compile("(?:怎么做|如何制作|怎么合成|怎么获得|怎么获取|怎么复制|如何复制|能用吗|能做吗|能合成吗)[？?]?$");
+    private static final Pattern FISHING_INTENT =
+            Pattern.compile("钓|捕星者|\\bstarcatcher\\b(?!:)|\\bfishing\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern CATCH_SUBJECT =
+            Pattern.compile("捕星者|星钓|钓鱼|\\bstarcatcher\\b(?!:)|\\bfishing\\b|怎么钓|在哪[里儿]?钓|如何钓|[？?]");
+
+    private static boolean isTargetOverride(EdgeRow row, Set<String> targets) {
+        return "RULE_PREREQ".equals(row.relType)
+                && targets.contains(row.srcId)
+                && (row.detailJson.contains("\"kubejs_remove\"")
+                        || row.detailJson.contains("\"pack_override\""));
+    }
+
+    private static List<EdgeRow> findCatchRules(Connection conn, String term, ParsedQuery pq)
+            throws SQLException {
+        String query = term.toLowerCase(Locale.ROOT);
+        if (!FISHING_INTENT.matcher(query + " " + String.join(" ", pq.filters)).find())
+            return List.of();
+        String subject = CATCH_SUBJECT.matcher(query).replaceAll(" ").strip();
+        if (subject.isEmpty()) return List.of();
+        Set<String> words = new HashSet<>(List.of(subject.split("[\\s，、,]+")));
+        String prefix = subject.replaceFirst("^(?:熔岩|岩浆)\\s+", "");
+        boolean scoped = pq.modScope != null && !"starcatcher".equals(pq.modScope);
+        List<EdgeRow> exact = new ArrayList<>();
+        List<EdgeRow> partial = new ArrayList<>();
+        Map<Long, String> matchedNames = new HashMap<>();
+        String sql =
+                "SELECT e.edge_id,e.src_id,e.dst_id,e.rel_type,e.summary,e.detail_json,"
+                        + "e.confidence,COALESCE(e.source_ref,''),COALESCE(n.name_zh,''),"
+                        + "COALESCE(n.aliases,'') FROM edges e JOIN nodes n ON n.node_id=e.dst_id"
+                        + " WHERE e.mod_id='starcatcher' AND e.rel_type='WORLD_SPAWN'"
+                        + " AND e.detail_json LIKE '%\"fish_item\"%' ORDER BY e.edge_id LIMIT 1024";
+        try (PreparedStatement ps = prepare(conn, sql);
+                ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                String id = rs.getString(3);
+                if (!id.startsWith("item:")) continue;
+                id = id.substring(5);
+                if (scoped && !id.startsWith(pq.modScope + ":")) continue;
+                String path = id.substring(id.indexOf(':') + 1);
+                boolean byId =
+                        words.contains(id) || words.contains("item:" + id) || words.contains(path);
+                boolean byPrefix = prefix.length() >= 5 && path.startsWith(prefix + "_");
+                String longest = "";
+                for (String name : ALIAS_SPLIT.split(rs.getString(9) + "|" + rs.getString(10))) {
+                    name = stripNoise(name).toLowerCase(Locale.ROOT);
+                    if (name.length() < 2 || name.contains(":")) continue;
+                    if (name.length() > longest.length()
+                            && (words.contains(name)
+                                    || (name.length() >= 3 && query.contains(name)))) {
+                        longest = name;
+                    }
+                    if (prefix.length() >= 4 && name.startsWith(prefix)) byPrefix = true;
+                }
+                if (byId || !longest.isEmpty()) {
+                    EdgeRow edge = readEdge(rs, "");
+                    exact.add(edge);
+                    if (!byId) matchedNames.put(edge.edgeId, longest);
+                } else if (byPrefix) {
+                    partial.add(readEdge(rs, ""));
+                }
+            }
+        }
+        if (exact.isEmpty()) return partial.size() <= 4 ? partial : List.of();
+        // A longer item name can contain a different, shorter item name (e.g. crab and claw).
+        exact.removeIf(
+                row -> {
+                    String name = matchedNames.get(row.edgeId);
+                    return name != null
+                            && !words.contains(name)
+                            && matchedNames.values().stream()
+                                    .anyMatch(
+                                            other ->
+                                                    other.length() > name.length()
+                                                            && other.contains(name));
+                });
+        return exact;
     }
 
     private static boolean matchesFilters(EdgeRow edge, List<String> filters) {
@@ -1814,6 +1959,15 @@ public final class WzKnowledgeGraph {
             String cond = WzData.string(detail, "condition").strip();
             String limit = WzData.string(detail, "limit").strip();
             if (!cond.isEmpty()) out.addProperty("condition", truncate(cond, 120));
+            // Older exports sometimes cut a JSON restriction mid-field. Surface the intact
+            // structured data when it fits instead of treating that fragment as exhaustive.
+            if ((cond.endsWith("…") || cond.length() > 120)
+                    && detail.has("restrictions")
+                    && detail.get("restrictions").isJsonArray()) {
+                JsonArray rules = detail.getAsJsonArray("restrictions");
+                if (rules.toString().length() <= 1024) out.add("restrictions", rules);
+                else out.addProperty("conditions_incomplete", true);
+            }
             if (!limit.isEmpty()) out.addProperty("limit", truncate(limit, 120));
         } catch (RuntimeException ignored) {
             // Skip malformed optional detail payloads.

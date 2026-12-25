@@ -238,6 +238,7 @@ record WzEvidenceSummary(String outcome, String detail) {
             case "matched_recipe_fields" -> new WzEvidenceSummary("已核对", "随包定义与本服生效配方一致");
             case "resource_difference", "modified" ->
                     new WzEvidenceSummary("发现差异", "随包定义与本服生效数据可能不同");
+            case "invalid_page" -> new WzEvidenceSummary("已查阅", "页码超出结果范围，请回到前一页或调整关键词");
             case "not_found", "not_registered", "not_active", "empty" ->
                     new WzEvidenceSummary(
                             "未找到", kind.equals("knowledge_graph") ? "博物星图中暂无该词条" : "本服当前数据没有匹配项");
