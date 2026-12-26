@@ -466,19 +466,24 @@ public final class WzKnowledgeGraph {
             ModCatalog catalog = loadModCatalog(conn, dbPath);
             ParsedQuery pq = parseQuery(catalog, term, filters);
 
-            NodeLookup nodeLookup = findNodes(conn, pq);
-            if (!nodeLookup.anchored) {
-                // Strip only a trailing question, and accept the shorter form only on an exact hit.
-                String subject = QUESTION_SUFFIX.matcher(pq.cleanTerm).replaceFirst("").strip();
-                if (!subject.equals(pq.cleanTerm) && subject.length() >= 2) {
+            // Avoid a broad substring search for a complete sentence before trying its subject.
+            String subject = questionSubject(pq.cleanTerm);
+            NodeLookup nodeLookup = null;
+            if (!subject.equals(pq.cleanTerm) && subject.length() >= 2) {
+                List<NodeRow> exact = findHardAnchorNodes(conn, pq);
+                if (!exact.isEmpty()) {
+                    nodeLookup = new NodeLookup(exact, true);
+                } else {
                     ParsedQuery shorter = parseQuery(catalog, subject, filters);
-                    List<NodeRow> exact = findHardAnchorNodes(conn, shorter);
-                    if (!exact.isEmpty()) {
+                    exact = findHardAnchorNodes(conn, shorter);
+                    if (!exact.isEmpty()
+                            && (pq.modScope == null || pq.modScope.equals(shorter.modScope))) {
                         nodeLookup = new NodeLookup(exact, true);
                         pq = shorter;
                     }
                 }
             }
+            if (nodeLookup == null) nodeLookup = findNodes(conn, pq);
             List<NodeRow> matchedNodes = nodeLookup.nodes;
             List<EdgeRow> collected = new ArrayList<>();
             Set<Long> seenEdgeIds = new LinkedHashSet<>();
@@ -606,6 +611,53 @@ public final class WzKnowledgeGraph {
                 }
             }
 
+            if (nodeLookup.anchored && focused.isEmpty() && !matchedNodes.isEmpty()) {
+                Set<String> anchors = new LinkedHashSet<>();
+                for (NodeRow node : matchedNodes) anchors.add(node.nodeId);
+                String request = term + " " + String.join(" ", filters);
+                boolean craft = CRAFT_INTENT.matcher(request).find();
+                boolean obtain = craft || SOURCE_INTENT.matcher(request).find();
+                // When both alternatives exist, expose them together on short item previews.
+                boolean alternatives =
+                        collected.stream()
+                                        .anyMatch(
+                                                row ->
+                                                        anchors.contains(row.dstId)
+                                                                && row.srcId.startsWith("shop:"))
+                                && collected.stream()
+                                        .anyMatch(
+                                                row ->
+                                                        anchors.contains(row.dstId)
+                                                                && row.srcId.startsWith("quest:")
+                                                                && row.summary.startsWith(
+                                                                        "【FTB奖励"));
+                boolean drops =
+                        request.contains("掉什么")
+                                || request.contains("掉落物")
+                                || filters.contains("掉落");
+                // Intent words act on the result type. A quest requiring an item may
+                // contain “获取” verbatim while the actual source just states the action.
+                if (!filters.isEmpty() && (obtain || drops)) {
+                    for (EdgeRow row : collected) {
+                        if (isTargetOverride(row, anchors)) continue;
+                        if (drops
+                                && anchors.contains(row.srcId)
+                                && "DROP_LOOT".equals(row.relType)
+                                && !row.detailJson.contains("\"biome_blacklist\""))
+                            focused.add(row.edgeId);
+                        if (obtain
+                                && anchors.contains(row.dstId)
+                                && evidenceRank(row, anchors, craft, true, false, false) <= 4)
+                            focused.add(row.edgeId);
+                    }
+                }
+                collected.sort(
+                        Comparator.comparingInt(
+                                row ->
+                                        evidenceRank(
+                                                row, anchors, craft, obtain, drops, alternatives)));
+            }
+
             // Deduplicate repeated multi-ingredient summaries for the same recipe/mechanic.
             List<EdgeRow> deduped = deduplicateEdges(collected);
             boolean filterApplied = false;
@@ -681,9 +733,7 @@ public final class WzKnowledgeGraph {
                                 + "）记载机制最多的核心词条（related_nodes）；可优先查这些核心词条，若仍缺少细节再用实时工具核实。");
             } else {
                 result.addProperty(
-                        "message",
-                        "已按优先级返回整合包知识图谱（本服 KubeJS 魔改 > 代码深度机制/官方图鉴 > 任务/商店 > 掉落生成 > 普通合成）。"
-                                + "机制、交互、Boss 技能与魔改说明可直接采信；需展示配方卡或查实时余额/进度时请补调实时工具。");
+                        "message", "已按查询意图返回本服知识图谱，先核对目标ID、关系方向和当前覆盖规则。不同ID分别判断，条件缺失或证据冲突时补查实时工具。");
             }
 
             JsonArray nodesArr = new JsonArray();
@@ -1814,8 +1864,70 @@ public final class WzKnowledgeGraph {
         return out;
     }
 
+    private static final Pattern COURTESY = Pattern.compile("^(?:请问|我想问一下|我想知道|问一下|麻烦问一下)[，,\\s]*");
+    private static final Pattern QUESTION_PREFIX =
+            Pattern.compile(
+                    "^(?:(?:怎么|如何|怎样|在哪[里儿]?|从哪[里儿]?)(?:才能|可以|能)?(?:做出|制作|合成|获得|获取|拿到|找到|解锁|钓到|钓|种植|复制)|how"
+                        + " (?:do i|to) (?:get|craft|make|find) )\\s*",
+                    Pattern.CASE_INSENSITIVE);
     private static final Pattern QUESTION_SUFFIX =
-            Pattern.compile("(?:怎么做|如何制作|怎么合成|怎么获得|怎么获取|怎么复制|如何复制|能用吗|能做吗|能合成吗)[？?]?$");
+            Pattern.compile(
+                    "(?:(?:怎么|如何|怎样|从哪[里儿]?|在哪[里儿]?)(?:才能|可以|能)?(?:做|制作|合成|获得|获取|复制|解锁|拿到|弄|种|种植|钓|钓到|找|使用|用|做出来|来的?)|能用吗|能做吗|能合成吗|掉什么|掉落物|获取途径|合成配方|哪里有|在哪[里儿]?|在哪[里儿]?能找到)(?:呢|啊|呀|吗)?$");
+    private static final Pattern END_PUNCTUATION = Pattern.compile("[？?。]+$");
+    private static final Pattern CRAFT_INTENT =
+            Pattern.compile("怎么做|制作|合成|配方|\\b(?:craft|make)\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern SOURCE_INTENT =
+            Pattern.compile("获得|获取|怎么弄|哪里有|怎么拿|从哪|\\b(?:get|find)\\b", Pattern.CASE_INSENSITIVE);
+
+    private static String questionSubject(String term) {
+        String body = END_PUNCTUATION.matcher(term).replaceFirst("").strip();
+        body = COURTESY.matcher(body).replaceFirst("");
+        body = QUESTION_PREFIX.matcher(body).replaceFirst("");
+        return QUESTION_SUFFIX.matcher(body).replaceFirst("").strip();
+    }
+
+    // Stable ordering. A direct result is stronger evidence of acquisition than an
+    // ingredient, reverse reference, or a workstation used by an unrelated recipe.
+    private static int evidenceRank(
+            EdgeRow row,
+            Set<String> anchors,
+            boolean craft,
+            boolean obtain,
+            boolean drops,
+            boolean alternatives) {
+        if (isTargetOverride(row, anchors)) return 0;
+        boolean source = anchors.contains(row.srcId);
+        boolean target = anchors.contains(row.dstId);
+        if (drops
+                && source
+                && "DROP_LOOT".equals(row.relType)
+                && !row.detailJson.contains("\"biome_blacklist\"")) return 1;
+        if (target && craft && "CRAFT_PROCESS".equals(row.relType))
+            return row.sourceRef.startsWith("server:kubejs/") ? 1 : 2;
+        if (target
+                && obtain
+                && "DROP_LOOT".equals(row.relType)
+                && row.srcId.startsWith("entity:")
+                && !row.detailJson.contains("\"biome_blacklist\"")) return 2;
+        if ((source || target) && row.detailJson.contains("\"evidence_role\"")) {
+            if (target || !obtain) return 3;
+        }
+        if ((obtain || alternatives)
+                && target
+                && !source
+                && (row.srcId.startsWith("shop:")
+                        || (row.srcId.startsWith("quest:") && row.summary.startsWith("【FTB奖励"))))
+            return 4;
+        if (target
+                && obtain
+                && !source
+                && ("DROP_LOOT".equals(row.relType)
+                        || "CRAFT_PROCESS".equals(row.relType)
+                        || "INTERACT_TRIGGER".equals(row.relType)
+                        || "WORLD_SPAWN".equals(row.relType))) return 4;
+        return 5;
+    }
+
     private static final Pattern FISHING_INTENT =
             Pattern.compile("钓|捕星者|\\bstarcatcher\\b(?!:)|\\bfishing\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern CATCH_SUBJECT =
@@ -1833,7 +1945,11 @@ public final class WzKnowledgeGraph {
         String query = term.toLowerCase(Locale.ROOT);
         if (!FISHING_INTENT.matcher(query + " " + String.join(" ", pq.filters)).find())
             return List.of();
-        String subject = CATCH_SUBJECT.matcher(query).replaceAll(" ").strip();
+        String subject =
+                CATCH_SUBJECT
+                        .matcher(COURTESY.matcher(query).replaceFirst(""))
+                        .replaceAll(" ")
+                        .strip();
         if (subject.isEmpty()) return List.of();
         Set<String> words = new HashSet<>(List.of(subject.split("[\\s，、,]+")));
         String prefix = subject.replaceFirst("^(?:熔岩|岩浆)\\s+", "");
