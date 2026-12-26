@@ -660,6 +660,31 @@ public final class WzKnowledgeGraph {
 
             // Deduplicate repeated multi-ingredient summaries for the same recipe/mechanic.
             List<EdgeRow> deduped = deduplicateEdges(collected);
+            if (nodeLookup.anchored
+                    && filters.isEmpty()
+                    && focused.isEmpty()
+                    && deduped.size() > pageSize) {
+                // An item may have more uses than sources. Fill a lower slot only if
+                // the corresponding direct drop would otherwise be off the first page.
+                Set<String> anchors = new LinkedHashSet<>();
+                for (NodeRow n : matchedNodes) anchors.add(n.nodeId);
+                int slot = Math.min(4, pageSize - 1);
+                int promoted = 0;
+                for (int i = pageSize; i < deduped.size() && slot < pageSize; i++) {
+                    EdgeRow row = deduped.get(i);
+                    if (!"DROP_LOOT".equals(row.relType)
+                            || !row.srcId.startsWith("entity:")
+                            || !row.dstId.startsWith("item:")
+                            || !anchors.contains(row.dstId)
+                            || row.detailJson.contains("\"biome_blacklist\"")
+                            || row.detailJson.contains("\"removed_loot\"")) continue;
+                    while (slot < pageSize && isTargetOverride(deduped.get(slot), anchors)) slot++;
+                    if (slot < pageSize) {
+                        deduped.add(slot++, deduped.remove(i));
+                        if (++promoted == 2) break;
+                    }
+                }
+            }
             boolean filterApplied = false;
             boolean filterFallback = false;
             List<EdgeRow> active = deduped;
@@ -1867,17 +1892,19 @@ public final class WzKnowledgeGraph {
     private static final Pattern COURTESY = Pattern.compile("^(?:请问|我想问一下|我想知道|问一下|麻烦问一下)[，,\\s]*");
     private static final Pattern QUESTION_PREFIX =
             Pattern.compile(
-                    "^(?:(?:怎么|如何|怎样|在哪[里儿]?|从哪[里儿]?)(?:才能|可以|能)?(?:做出|制作|合成|获得|获取|拿到|找到|解锁|钓到|钓|种植|复制)|how"
+                    "^(?:(?:怎么|如何|怎样|在哪[里儿]?|从哪[里儿]?)(?:才能|可以|能)?(?:做出|制作|合成|获得|获取|拿到|找到|解锁|钓到|钓|种植|复制)|(?:打|击杀|杀)(?:什么|哪种|哪个)(?:怪物?|生物|敌人|怪兽|Boss)(?:可以|会|能|才会|才)?(?:掉落|掉|爆|出|获得)|(?:谁|什么怪物?|哪种生物|哪些怪物?|哪些生物)(?:能|会|可以)?(?:掉落|掉|爆|出)|我想(?:制作|做|合成)|做(?=.+(?:要用|需要))|how"
                         + " (?:do i|to) (?:get|craft|make|find) )\\s*",
                     Pattern.CASE_INSENSITIVE);
     private static final Pattern QUESTION_SUFFIX =
             Pattern.compile(
-                    "(?:(?:怎么|如何|怎样|从哪[里儿]?|在哪[里儿]?)(?:才能|可以|能)?(?:做|制作|合成|获得|获取|复制|解锁|拿到|弄|种|种植|钓|钓到|找|使用|用|做出来|来的?)|能用吗|能做吗|能合成吗|掉什么|掉落物|获取途径|合成配方|哪里有|在哪[里儿]?|在哪[里儿]?能找到)(?:呢|啊|呀|吗)?$");
+                    "(?:(?:怎么|如何|怎样|从哪[里儿]?|在哪[里儿]?)(?:才能|可以|能)?(?:做|制作|合成|获得|获取|复制|解锁|拿到|弄|种|种植|钓|钓到|找|使用|用|做出来|来的?)|能用吗|能做吗|能合成吗|掉什么|掉落物|获取途径|(?:的)?(?:合成)?(?:配方|材料|做法)(?:是什么|有哪些|是啥)?|(?:要用|需要)(?:啥|什么|哪些)|[，,](?:要|需要|得用)(?:哪些|什么|啥)(?:材料|原料|东西)|哪里有|在哪[里儿]?|在哪[里儿]?能找到)(?:呢|啊|呀|吗)?$");
     private static final Pattern END_PUNCTUATION = Pattern.compile("[？?。]+$");
     private static final Pattern CRAFT_INTENT =
-            Pattern.compile("怎么做|制作|合成|配方|\\b(?:craft|make)\\b", Pattern.CASE_INSENSITIVE);
+            Pattern.compile("怎么做|制作|合成|配方|材料|做法|要用|\\b(?:craft|make)\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern SOURCE_INTENT =
-            Pattern.compile("获得|获取|怎么弄|哪里有|怎么拿|从哪|\\b(?:get|find)\\b", Pattern.CASE_INSENSITIVE);
+            Pattern.compile(
+                    "获得|获取|怎么弄|哪里有|怎么拿|从哪|会掉|掉落|什么怪|哪种生物|哪些怪|哪些生物|谁掉|\\b(?:get|find)\\b",
+                    Pattern.CASE_INSENSITIVE);
 
     private static String questionSubject(String term) {
         String body = END_PUNCTUATION.matcher(term).replaceFirst("").strip();
@@ -1898,17 +1925,25 @@ public final class WzKnowledgeGraph {
         if (isTargetOverride(row, anchors)) return 0;
         boolean source = anchors.contains(row.srcId);
         boolean target = anchors.contains(row.dstId);
+        // A creature and an item can share a display name. Keep their direct drop
+        // visible even in a short preview. Prefer server replacements to old tables.
+        if (target
+                && "DROP_LOOT".equals(row.relType)
+                && row.srcId.startsWith("entity:")
+                && !row.detailJson.contains("\"biome_blacklist\"")) {
+            if (obtain) {
+                if (row.detailJson.contains("\"removed_loot\"")) return 3;
+                if (!craft && row.sourceRef.startsWith("server:kubejs/")) return 1;
+                return craft ? 3 : 2;
+            }
+        }
         if (drops
                 && source
                 && "DROP_LOOT".equals(row.relType)
                 && !row.detailJson.contains("\"biome_blacklist\"")) return 1;
         if (target && craft && "CRAFT_PROCESS".equals(row.relType))
             return row.sourceRef.startsWith("server:kubejs/") ? 1 : 2;
-        if (target
-                && obtain
-                && "DROP_LOOT".equals(row.relType)
-                && row.srcId.startsWith("entity:")
-                && !row.detailJson.contains("\"biome_blacklist\"")) return 2;
+
         if ((source || target) && row.detailJson.contains("\"evidence_role\"")) {
             if (target || !obtain) return 3;
         }
@@ -1918,6 +1953,9 @@ public final class WzKnowledgeGraph {
                 && (row.srcId.startsWith("shop:")
                         || (row.srcId.startsWith("quest:") && row.summary.startsWith("【FTB奖励"))))
             return 4;
+        if (row.detailJson.contains("\"removed_loot\"")) {
+            return target && row.srcId.startsWith("entity:") ? 3 : 6;
+        }
         if (target
                 && obtain
                 && !source
