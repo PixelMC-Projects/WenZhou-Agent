@@ -480,7 +480,25 @@ public final class WzKnowledgeGraph {
                             && (pq.modScope == null || pq.modScope.equals(shorter.modScope))) {
                         nodeLookup = new NodeLookup(exact, true);
                         pq = shorter;
+                    } else if (pq.modScope == null
+                            && (shorter.modScope != null && shorter.subjectTokens.isEmpty()
+                                    || SOURCE_INTENT.matcher(term).find()
+                                            && term.matches(".*(?:获取|获得)(?:途径|方式|方法)[？?。]*$"))) {
+                        // A category such as a deck of cards need not be an exact item name.
+                        pq = shorter;
                     }
+                }
+            }
+            // Resolve a quest request only against exact names. Preserve names containing
+            // conjunctions, and never silently discard an unknown half of a comparison.
+            if (nodeLookup == null && pq.modScope == null && !subject.equals(pq.cleanTerm)) {
+                String topic =
+                        subject.replaceFirst("^(?:方寸史诗[· ：:]*)", "")
+                                .replaceFirst("(?:的)?(?:任务|展位|成就)$", "")
+                                .strip();
+                if (!topic.equals(subject) || topic.matches(".*[和与、及].*")) {
+                    List<NodeRow> quests = questAnchors(conn, topic);
+                    if (!quests.isEmpty()) nodeLookup = new NodeLookup(quests, true);
                 }
             }
             if (nodeLookup == null) nodeLookup = findNodes(conn, pq);
@@ -658,6 +676,20 @@ public final class WzKnowledgeGraph {
                                                 row, anchors, craft, obtain, drops, alternatives)));
             }
 
+            if (!nodeLookup.anchored && focused.isEmpty() && !matchedNodes.isEmpty()) {
+                // Only promote a category overview for its own name, never unrelated
+                // reverse references from a fuzzy search.
+                String label = pq.cleanTerm;
+                collected.sort(
+                        Comparator.comparingInt(
+                                row ->
+                                        row.detailJson.contains("\"category_guide\":true")
+                                                        && row.summary.startsWith(
+                                                                "【" + label + "获取】")
+                                                ? 0
+                                                : 1));
+            }
+
             // Deduplicate repeated multi-ingredient summaries for the same recipe/mechanic.
             List<EdgeRow> deduped = deduplicateEdges(collected);
             if (nodeLookup.anchored
@@ -678,7 +710,9 @@ public final class WzKnowledgeGraph {
                             || !anchors.contains(row.dstId)
                             || row.detailJson.contains("\"biome_blacklist\"")
                             || row.detailJson.contains("\"removed_loot\"")) continue;
-                    while (slot < pageSize && isTargetOverride(deduped.get(slot), anchors)) slot++;
+                    while (slot < pageSize
+                            && (isTargetOverride(deduped.get(slot), anchors)
+                                    || directGuide(deduped.get(slot), anchors))) slot++;
                     if (slot < pageSize) {
                         deduped.add(slot++, deduped.remove(i));
                         if (++promoted == 2) break;
@@ -698,7 +732,8 @@ public final class WzKnowledgeGraph {
                 List<EdgeRow> narrowed = new ArrayList<>();
                 for (EdgeRow row : deduped) {
                     boolean match = focused.contains(row.edgeId) || matchesFilters(row, filters);
-                    if (match || isTargetOverride(row, targets)) narrowed.add(row);
+                    if (match || isTargetOverride(row, targets) || directGuide(row, targets))
+                        narrowed.add(row);
                     filterApplied |= match;
                 }
                 if (filterApplied) {
@@ -1107,8 +1142,8 @@ public final class WzKnowledgeGraph {
         String suffix = "%:" + escapeLike(path);
         String sql =
                 "SELECT node_id, node_type, COALESCE(mod_id,''), COALESCE(name_zh,''),"
-                        + " COALESCE(name_en,''), COALESCE(aliases,'') FROM nodes WHERE node_type !="
-                        + " 'mod' AND node_id LIKE ? ESCAPE '\\'"
+                    + " COALESCE(name_en,''), COALESCE(aliases,'') FROM nodes WHERE node_type !="
+                    + " 'mod' AND node_id LIKE ? ESCAPE '\\'"
                         + (modScope != null ? " AND mod_id = ?" : "")
                         + " ORDER BY CASE node_type WHEN 'entity' THEN 0 WHEN 'item' THEN 1 WHEN"
                         + " 'mechanic' THEN 2 ELSE 3 END LIMIT ?";
@@ -1137,8 +1172,8 @@ public final class WzKnowledgeGraph {
         String containsPat = "%" + escapeLike(clean) + "%";
         String sql =
                 "SELECT node_id, node_type, COALESCE(mod_id,''), COALESCE(name_zh,''),"
-                        + " COALESCE(name_en,''), COALESCE(aliases,'') FROM nodes WHERE node_type !="
-                        + " 'mod' AND "
+                    + " COALESCE(name_en,''), COALESCE(aliases,'') FROM nodes WHERE node_type !="
+                    + " 'mod' AND "
                         + (strictMod && modScope != null ? "mod_id = ? AND " : "")
                         + "(name_zh = ? OR LOWER(name_en) = ? OR name_zh LIKE ? ESCAPE '\\' OR"
                         + " COALESCE(aliases,'') LIKE ? ESCAPE '\\') ORDER BY "
@@ -1892,12 +1927,12 @@ public final class WzKnowledgeGraph {
     private static final Pattern COURTESY = Pattern.compile("^(?:请问|我想问一下|我想知道|问一下|麻烦问一下)[，,\\s]*");
     private static final Pattern QUESTION_PREFIX =
             Pattern.compile(
-                    "^(?:(?:怎么|如何|怎样|在哪[里儿]?|从哪[里儿]?)(?:才能|可以|能)?(?:做出|制作|合成|获得|获取|拿到|找到|解锁|钓到|钓|种植|复制)|(?:打|击杀|杀)(?:什么|哪种|哪个)(?:怪物?|生物|敌人|怪兽|Boss)(?:可以|会|能|才会|才)?(?:掉落|掉|爆|出|获得)|(?:谁|什么怪物?|哪种生物|哪些怪物?|哪些生物)(?:能|会|可以)?(?:掉落|掉|爆|出)|我想(?:制作|做|合成)|做(?=.+(?:要用|需要))|how"
+                    "^(?:(?:怎么|如何|怎样|在哪[里儿]?|从哪[里儿]?)(?:才能|可以|能)?(?:完成|达成|做出|制作|合成|获得|获取|拿到|找到|解锁|钓到|钓|种植|复制)|(?:打|击杀|杀)(?:什么|哪种|哪个)(?:怪物?|生物|敌人|怪兽|Boss)(?:可以|会|能|才会|才)?(?:掉落|掉|爆|出|获得)|(?:谁|什么怪物?|哪种生物|哪些怪物?|哪些生物)(?:能|会|可以)?(?:掉落|掉|爆|出)|我想(?:制作|做|合成)|做(?=.+(?:要用|需要))|how"
                         + " (?:do i|to) (?:get|craft|make|find) )\\s*",
                     Pattern.CASE_INSENSITIVE);
     private static final Pattern QUESTION_SUFFIX =
             Pattern.compile(
-                    "(?:(?:怎么|如何|怎样|从哪[里儿]?|在哪[里儿]?)(?:才能|可以|能)?(?:做|制作|合成|获得|获取|复制|解锁|拿到|弄|种|种植|钓|钓到|找|使用|用|做出来|来的?)|能用吗|能做吗|能合成吗|掉什么|掉落物|获取途径|(?:的)?(?:合成)?(?:配方|材料|做法)(?:是什么|有哪些|是啥)?|(?:要用|需要)(?:啥|什么|哪些)|[，,](?:要|需要|得用)(?:哪些|什么|啥)(?:材料|原料|东西)|哪里有|在哪[里儿]?|在哪[里儿]?能找到)(?:呢|啊|呀|吗)?$");
+                    "(?:(?:怎么|如何|怎样|从哪[里儿]?|在哪[里儿]?)(?:才能|可以|能)?(?:完成|达成|做|制作|合成|获得|获取|复制|解锁|拿到|弄|种|种植|钓|钓到|找|使用|用|做出来|来的?)|能用吗|能做吗|能合成吗|掉什么|掉落物|(?:的)?(?:获得|获取)(?:方式|途径|方法)|(?:的)?(?:达成|完成|解锁)条件(?:是什么|有哪些)?|(?:的)?(?:合成)?(?:配方|材料|做法)(?:是什么|有哪些|是啥)?|(?:要用|需要)(?:啥|什么|哪些)|[，,](?:要|需要|得用)(?:哪些|什么|啥)(?:材料|原料|东西)|哪里有|在哪[里儿]?|在哪[里儿]?能找到)(?:呢|啊|呀|吗)?$");
     private static final Pattern END_PUNCTUATION = Pattern.compile("[？?。]+$");
     private static final Pattern CRAFT_INTENT =
             Pattern.compile("怎么做|制作|合成|配方|材料|做法|要用|\\b(?:craft|make)\\b", Pattern.CASE_INSENSITIVE);
@@ -1905,6 +1940,33 @@ public final class WzKnowledgeGraph {
             Pattern.compile(
                     "获得|获取|怎么弄|哪里有|怎么拿|从哪|会掉|掉落|什么怪|哪种生物|哪些怪|哪些生物|谁掉|\\b(?:get|find)\\b",
                     Pattern.CASE_INSENSITIVE);
+
+    private static List<NodeRow> questAnchors(Connection conn, String topic) throws SQLException {
+        Map<String, NodeRow> found = new LinkedHashMap<>();
+        if (topic.length() < 2) return List.of();
+        queryExactNameOrAlias(conn, topic, null, false, found);
+        if (found.isEmpty()) {
+            String[] parts = topic.split("[和与、及]", -1);
+            if (parts.length < 2 || parts.length > 4) return List.of();
+            for (String part : parts) {
+                if (part.strip().length() < 2) return List.of();
+                Map<String, NodeRow> group = new LinkedHashMap<>();
+                queryExactNameOrAlias(conn, part.strip(), null, false, group);
+                if (group.keySet().stream().noneMatch(WzKnowledgeGraph::questTarget))
+                    return List.of();
+                found.putAll(group);
+            }
+        }
+        return found.values().stream().filter(n -> questTarget(n.nodeId)).limit(MAX_NODES).toList();
+    }
+
+    private static boolean questTarget(String id) {
+        return id.startsWith("quest:") || id.startsWith("mechanic:pixelmcmanager:chronicle_");
+    }
+
+    private static boolean directGuide(EdgeRow row, Set<String> anchors) {
+        return anchors.contains(row.dstId) && row.detailJson.contains("\"direct_guide\":true");
+    }
 
     private static String questionSubject(String term) {
         String body = END_PUNCTUATION.matcher(term).replaceFirst("").strip();
@@ -1923,6 +1985,8 @@ public final class WzKnowledgeGraph {
             boolean drops,
             boolean alternatives) {
         if (isTargetOverride(row, anchors)) return 0;
+        if (directGuide(row, anchors))
+            return row.detailJson.contains("\"continuation\":true") ? 2 : 1;
         boolean source = anchors.contains(row.srcId);
         boolean target = anchors.contains(row.dstId);
         // A creature and an item can share a display name. Keep their direct drop
